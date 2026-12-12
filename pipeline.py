@@ -23,12 +23,21 @@ def main():
     p.add_argument("destination", type=Path)
     p.add_argument("--source", type=Path, required=True)
     p.add_argument("--teacher", type=Path, required=True)
+    p.add_argument("--extend", action="store_true", help="Resume the V3 run using extension.json")
     args = p.parse_args()
     here = Path(__file__).resolve().parent
     dest = args.destination.resolve()
     root = args.root.resolve()
     dest.mkdir(parents=True, exist_ok=True)
-    plan = read(here / "profile.json")
+    plan = read(here / ("extension.json" if args.extend else "profile.json"))
+    resume = plan.get("resume_after")
+    parent = args.source.resolve().parents[2]
+    if args.extend:
+        assert args.source.resolve() == parent / f"formal/ppo/model_{resume}.pt"
+        assert args.teacher.resolve() == parent / f"formal/reviews/{resume}/policy.pt"
+        assert read(parent / "formal/report.json")["last_checkpoint"] == args.source.name
+        assert read(parent / "formal/reviews/state.json")["history"][-1]["iteration"] == resume
+        assert read(parent / "preflight.json")["profile"]["seed"] == plan["seed"]
     if args.mode == "final":
         os.environ["CUDA_VISIBLE_DEVICES"] = ""
         selected = dest / "formal/ppo/exported/policy.pt"
@@ -38,12 +47,19 @@ def main():
         out = dest / "final"
         out.mkdir(exist_ok=True)
         for split in ("dev", "test", "holdout"):
-            for tag, policy, flags in [("base", args.teacher, []), ("selected", selected, [])]:
+            baseline = parent / "formal/ppo/exported/policy.pt" if args.extend else args.teacher
+            for tag, policy, flags in [("base", baseline, []), ("selected", selected, [])]:
                 run(here / "evaluate.py", root, policy, out / f"{tag}_{split}.json", "--split", split, *flags)
         original = read(out / "base_dev.json")["results"]
         candidate = read(out / "selected_dev.json")["results"]
         from monitor import summarize
 
+        if args.extend:
+            assert original == read(parent / "final/selected_dev.json")["results"]
+            best = state["best"]["iteration"]
+            assert candidate == read(dest / f"formal/reviews/{best}/results.json")["results"]
+            previous = summarize(original)
+            original = read(parent / "final/base_dev.json")["results"]
         v2, v3 = summarize(original), summarize(candidate)
         improved = (
             v3["original_pass"]
@@ -54,9 +70,25 @@ def main():
             and v3["dev_endpoint_cm"] <= v2["dev_endpoint_cm"]
             and v3["score"] >= v2["score"]
         )
-        (out / "selection.json").write_text(
-            json.dumps(dict(v2=v2, v3=v3, improved_on_dev=improved), indent=2) + "\n"
-        )
+        info = dict(v2=v2, v3=v3, improved_on_dev=improved)
+        if args.extend:
+            info = dict(
+                v2=v2,
+                previous_v3=previous,
+                continued_v3=v3,
+                selected_iteration=best,
+                improved_over_v2_on_dev=improved,
+                improved_over_previous_on_dev=bool(
+                    v3["original_pass"]
+                    and v3["completed_dev"] == 4
+                    and v3["pass_dev"] >= previous["pass_dev"]
+                    and v3["score"] > previous["score"]
+                    and v3["dev_slip_cm"] is not None
+                    and v3["dev_slip_cm"] <= previous["dev_slip_cm"]
+                    and v3["dev_endpoint_cm"] <= previous["dev_endpoint_cm"]
+                ),
+            )
+        (out / "selection.json").write_text(json.dumps(info, indent=2) + "\n")
         return
     if args.mode == "cpu":
         os.environ["CUDA_VISIBLE_DEVICES"] = ""
@@ -94,6 +126,7 @@ def main():
             slip,
             "--seed",
             plan["seed"],
+            *(["--resume-after", resume] if args.extend else []),
             *review,
         )
         report = read(dest / stage / "report.json")
@@ -108,11 +141,22 @@ def main():
                 and report["max_abs_onnx"] < 0.0001
             )
             assert min(report["samples_per_clip"]) > 0 and report["clip_end_count"] > 1
+        if args.extend:
+            assert report["optimizer_restore_checked"] and report["first_iteration"] == resume + 1
+            assert report["optimizer_steps_after"] > report["optimizer_steps_before"]
+            assert report["invalid_force_samples"] == 0
+            if not interval or report["stop_reason"] == "budget":
+                assert report["updates_completed"] == updates
+            if interval:
+                state = read(dest / stage / "reviews/state.json")
+                assert state["history"][-1]["iteration"] == resume + report["updates_completed"]
+                assert state["history"][-1]["run_updates"] == report["updates_completed"]
+                assert state["stop"]
         if not interval:
-            assert report["last_checkpoint"] == f"model_{updates - 1}.pt"
+            assert report["last_checkpoint"] == f"model_{updates + (resume if args.extend else -1)}.pt"
         if stage == "control":
             assert report["last_checkpoint"] == "model_100.pt"
-        if stage == "formal":
+        if stage == "formal" and not args.extend:
             from monitor import summarize
 
             comparison = {}

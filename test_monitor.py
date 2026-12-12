@@ -30,3 +30,18 @@ class SelectionTest(unittest.TestCase):
         weak = {"success": True, "mean_cm": 20, "endpoint_cm": 40, "max_slip_cm": None, "pass": False}
         self.assertLess(score(early), score(weak))
         self.assertLess(score(weak), score({**weak, "max_slip_cm": 1.2}))
+
+    def test_extension_budget_and_early_stops(self):
+        h = [
+            dict(iteration=i, score=0.63, completed_dev=4, original_pass=True, all_pass=False)
+            for i in (1200, 1300, 1400, 1500, 1600)
+        ]
+        for n in range(1, 5):
+            self.assertIsNone(decision(h[:n]))
+        self.assertEqual(decision(h), "dev_plateau")
+        h[-1]["score"] = 0.69
+        self.assertIsNone(decision(h))
+        self.assertEqual(decision([dict(x, all_pass=True) for x in h[:2]]), "accepted_dev_twice")
+        self.assertEqual(
+            decision([dict(x, completed_dev=0, original_pass=False) for x in h[:3]]), "dev_collapse"
+        )

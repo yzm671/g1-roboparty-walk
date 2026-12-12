@@ -14,7 +14,7 @@ import torch
 cli = argparse.ArgumentParser()
 cli.add_argument("root", type=Path)
 cli.add_argument("out", type=Path)
-cli.add_argument("--source", type=Path, required=True, help="Trusted v2 multi-clip 1000 checkpoint")
+cli.add_argument("--source", type=Path, required=True, help="Trusted PPO checkpoint")
 cli.add_argument("--teacher", type=Path, required=True, help="JIT export of the same policy")
 cli.add_argument("--num-envs", type=int, default=8)
 cli.add_argument("--iterations", type=int, default=4)
@@ -22,6 +22,9 @@ cli.add_argument("--seed", type=int, default=43)
 cli.add_argument("--device", choices=["cpu", "cuda:0"], default="cpu")
 cli.add_argument("--slip", choices=["geometry", "pressure"], default="pressure")
 cli.add_argument("--sensor-layout", action="store_true")
+cli.add_argument(
+    "--resume-after", type=int, help="Restore optimizer and continue after this completed iteration"
+)
 cli.add_argument("--review", action="store_true")
 cli.add_argument("--interval", type=int, default=250)
 opt = cli.parse_args()
@@ -220,15 +223,38 @@ report = dict(
 
 
 def warm_start(runner, obs):
-    # A fresh PPO optimizer for both branches. The observation layout is unchanged.
     source = torch.load(opt.source, map_location="cpu", weights_only=True)
-    assert source["iter"] == 1000
+    expected_iteration = opt.resume_after if opt.resume_after is not None else 1000
+    assert source["iter"] == expected_iteration
     for name, old_dim in (("actor", 167), ("critic", 305)):
         weights = source[name + "_state_dict"]
-        w = weights["mlp.0.weight"]
-        assert w.shape[1] == old_dim
-
-        getattr(runner.alg, name).load_state_dict(weights, strict=True)
+        assert weights["mlp.0.weight"].shape[1] == old_dim
+        if opt.resume_after is None:
+            getattr(runner.alg, name).load_state_dict(weights, strict=True)
+    if opt.resume_after is not None:
+        # RSL-RL saves the index of the update that just finished.
+        loaded_iteration = runner.alg.load(source, load_cfg=None, strict=True)
+        assert loaded_iteration
+        runner.current_learning_iteration = source["iter"] + 1
+        saved = source["optimizer_state_dict"]
+        restored = runner.alg.optimizer.state_dict()
+        assert restored["param_groups"] == saved["param_groups"]
+        assert restored["state"].keys() == saved["state"].keys() and saved["state"]
+        for i, group in saved["state"].items():
+            assert {"step", "exp_avg", "exp_avg_sq"} <= group.keys()
+            for k, v in group.items():
+                torch.testing.assert_close(restored["state"][i][k].cpu(), v, atol=0, rtol=0)
+                assert torch.isfinite(v).all()
+        assert runner.alg.learning_rate == saved["param_groups"][0]["lr"]
+        steps = {int(x["step"]) for x in restored["state"].values()}
+        assert len(steps) == 1 and min(steps) > 0
+        report.update(
+            first_iteration=runner.current_learning_iteration,
+            resume_learning_rate=runner.alg.learning_rate,
+            optimizer_steps_before=min(steps),
+            optimizer_states=len(restored["state"]),
+            optimizer_restore_checked=True,
+        )
     with torch.inference_mode():
         actor = runner.alg.get_policy()
         teacher = torch.jit.load(str(opt.teacher), map_location=opt.device).eval()
@@ -321,6 +347,18 @@ try:
             runner.learn(num_learning_iterations=opt.iterations, init_at_random_ep_len=False)
         checkpoint = max(folder.glob("model_*.pt"), key=lambda x: int(x.stem.split("_")[-1]))
         report["last_checkpoint"] = checkpoint.name
+        if opt.resume_after is not None:
+            end = int(checkpoint.stem.split("_")[-1])
+            count = end - opt.resume_after
+            assert 0 < count <= opt.iterations
+            alg = runner.cfg["algorithm"]
+            expected_steps = (
+                report["optimizer_steps_before"]
+                + count * alg["num_learning_epochs"] * alg["num_mini_batches"]
+            )
+            progress = {int(state["step"]) for state in runner.alg.optimizer.state.values()}
+            assert progress == {expected_steps}, (progress, expected_steps)
+            report.update(updates_completed=count, optimizer_steps_after=expected_steps)
         if opt.review:
             checkpoint = folder / review["best"]["checkpoint"]
         runner.load(str(checkpoint), map_location=opt.device)

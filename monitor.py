@@ -67,6 +67,7 @@ class StopTraining(Exception):
 def train_with_reviews(runner, root, out, iterations):
     from evaluate import evaluate, write
 
+    start = runner.current_learning_iteration
     save = runner.save
     reviews = out / "reviews"
     reviews.mkdir()
@@ -93,6 +94,7 @@ def train_with_reviews(runner, root, out, iterations):
         entry = dict(
             iteration=it,
             updates=it + 1,
+            run_updates=it + 1 - start,
             checkpoint=Path(path).name,
             mean_reward_100=statistics.fmean(reward) if reward else None,
             **summarize(rows),
@@ -108,7 +110,9 @@ def train_with_reviews(runner, root, out, iterations):
                 record["score"],
             ),
         )
-        state = dict(best=best, history=history, stop=reason or ("budget" if it + 1 == iterations else None))
+        state = dict(
+            best=best, history=history, stop=reason or ("budget" if it + 1 == start + iterations else None)
+        )
         write(reviews / "state.tmp", state)
         (reviews / "state.tmp").replace(reviews / "state.json")
         print("Development review", json.dumps(entry), "stop", state["stop"], flush=True)

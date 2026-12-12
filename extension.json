@@ -1,0 +1,36 @@
+{
+  "seed": 43,
+  "cpu": [
+    [
+      "smoke",
+      64,
+      6,
+      4,
+      "pressure"
+    ]
+  ],
+  "gpu": [
+    [
+      "gpu_smoke",
+      128,
+      16,
+      0,
+      "pressure"
+    ],
+    [
+      "target_scale_probe",
+      4096,
+      12,
+      0,
+      "pressure"
+    ],
+    [
+      "formal",
+      4096,
+      500,
+      100,
+      "pressure"
+    ]
+  ],
+  "resume_after": 1100
+}
