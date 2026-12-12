@@ -1,3 +1,32 @@
+# G1 步行 V3 固定检查点复测
+
+本分支记录 V3 第 600、700、1300、1600 轮的仿真诊断。沿用第 1300 轮的既定选模结果。训练数据、奖励、终止逻辑和原评测清单均保持不变。下文保留原续训实验说明。
+
+## 重建回放与离线查看页
+
+在项目的 MuJoCo 环境运行，使用原实验的 V3_RUN 和 EXT_RUN。LAFAN_DIR 指向获授权的 BVH 目录，GMR_PYTHON 为已配置 GMR 的解释器绝对路径。WORK 为新建的独立输出目录。渲染需 Xvfb、Mesa 软件渲染、Pillow、Noto Sans CJK 和 FFmpeg。
+
+```bash
+set -euo pipefail
+export CUDA_VISIBLE_DEVICES="" MUJOCO_GL=glfw LIBGL_ALWAYS_SOFTWARE=1
+export LP_NUM_THREADS=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+python -B diagnose_walk.py "$PROJECT_ROOT" "$V3_RUN" "$EXT_RUN" "$WORK/frames"
+python -B analyze_review.py "$PROJECT_ROOT/data/g1_multi_v2" "$LAFAN_DIR" "$WORK/frames"
+xvfb-run -a python -B render_review.py "$PROJECT_ROOT" "$WORK" original holdout_05 dev_00 --stride 2
+xvfb-run -a python -B render_review.py "$PROJECT_ROOT" "$WORK" test_02 holdout_01
+bash merge_review.sh "$WORK"
+python -B screen_walk.py "$PROJECT_ROOT" "$LAFAN_DIR" "$GMR_PYTHON" "$WORK/candidates.json"
+python -B probe_candidates.py "$PROJECT_ROOT" "$EXT_RUN" "$WORK"
+python -B make_review.py "$WORK"
+```
+
+- 64 次固定起点回放中有 42 次可与历史结果精确对照，另 22 次为诊断补测。动作在首次终止后冻结。平面误差比较推进一步后的目标，躯干高度差保留评测器检查当前指令帧的逻辑。两段慢放每个控制步均有一帧，其余段落每两步取一帧并保留末步。
+- 从原训练来源选取独立窗口，检查同源重叠和评测集同步窗口，包含 60 帧预热。IK 中断时，可给原筛选命令加 `--resume "$CANDIDATE_DIR"`。恢复前检查脚本、动作计划、已完成片段的来源哈希和关节数据。仅在新目录写候选，不重建当前训练集。
+- 在间隔 0.4 秒的两个 0.2 秒平均平面速度之间计算向量差的模。两次速度均至少 0.25 m/s、方向差至少 90° 且变化幅度超过原训练集所有窗口最大值的合格片段，写入 `shortlist.json`。筛选只使用参考运动学。第 1300 轮的候选补测单列，不作为未见动作验收。
+- `make_review.py` 为这次已归档的四个策略制作单文件 `G1-review.html`，核对策略哈希与关键事件，内嵌 MP4、曲线和表格。也可将视频放在本地输出目录根部，将 diagnostics、details、candidates 和 probe 四个 JSON 放入其 `metrics` 目录后，在本地用 Python 生成。其他实验需先重新核对数据和文字标注。
+
+---
+
 # G1 多段步行 V3 续训实验
 
 本分支检验第 1100 轮出现平台期后继续训练 500 轮能否改善步行。下方的原实验说明适用于未传入 `--extend` 的入口。
