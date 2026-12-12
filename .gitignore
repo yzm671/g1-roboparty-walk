@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.log
+*.bvh
+*.npz
+*.onnx
+*.pt
+.env
+outputs/
+logs/
+runtime/
+data/
+*.bundle
