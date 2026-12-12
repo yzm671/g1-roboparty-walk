@@ -1,3 +1,5 @@
+import shutil
+from quality import metrics
 import json, importlib.util, hashlib, os
 from pathlib import Path
 import mujoco, numpy as np
@@ -60,6 +62,9 @@ def export(clips):
 
 
 plan = Path(__file__).with_name("scenes.json")
+v1 = root / "data/g1_multi_v1"
+archive = {s["name"]: s for s in json.loads((v1 / "manifest.json").read_text())["scenes"]}
+checks = []
 items = []
 train = []
 for name, src, first in json.loads(plan.read_text()):
@@ -112,9 +117,30 @@ for name, src, first in json.loads(plan.read_text()):
         flush=True,
     )
     assert new_z.min() > -1.0e-5 and new_z.max() < 0.00401 and err < 1.0e-4
-    items.append(info)
+    check = {"name": name, "seeded": metrics(path), "human_median": info["source_slowest_point_median_m_s"]}
+    if name in archive:
+        prior = v1 / "refs" / path.name
+        old = archive[name]
+        assert digest(prior) == old["ref_sha256"]
+        assert old["sha256"] == info["sha256"] and first == old["start"]
+        check["prior"] = metrics(prior)
+        if info["split"] in {"test", "dev"}:
+            # Never move the existing evaluation targets, even if the new IK is better.
+            shutil.copyfile(prior, path)
+            info = old.copy()
     if info["split"] == "train":
-        train.append(d)
+        # A near-floor foot moving faster than 0.4 m/s in over 20% of valid
+        # intervals is suspect for grounded walking. Do not filter evaluation.
+        qcheck = check["seeded"]
+        if qcheck["high_slip_frac"] > 0.2 or qcheck["support_v50"] > 0.12 or qcheck["peak_joint_v"] > 20:
+            info["split"] = "rejected"
+        else:
+            train.append(d)
+    check["split"] = info["split"]
+    checks.append(check)
+    items.append(info)
+(out / "quality.json").write_text(json.dumps(checks, indent=2) + "\n")
+assert len(train) >= 24
 bank = out / "train.npz"
 np.savez_compressed(bank, **export(train))
 manifest = dict(

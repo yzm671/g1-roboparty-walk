@@ -12,7 +12,7 @@ for i, (name, src, first) in enumerate(scenes):
     assert first >= 60
     for _, other, start in scenes[:i]:
         assert src != other or abs(first - start) >= 181, "Overlapping windows, including warm-up"
-    if name.startswith("test_"):
+    if name.startswith(("test_", "holdout_")):
         assert src.split("_")[-1] not in {s.split("_")[-1] for n, s, _ in scenes if n.startswith("train_")}
 for name, src, first in scenes:
     p = source / (src + ".bvh")
@@ -31,6 +31,17 @@ for name, src, first in scenes:
     ik = GeneralMotionRetargeting("bvh_lafan1", "unitree_g1", actual_human_height=height, verbose=False)
     ids = np.flatnonzero(ik.model.jnt_type == mujoco.mjtJoint.mjJNT_HINGE)
     assert len(ids) == 29 and np.array_equal(ik.model.jnt_qposadr[ids], np.arange(7, 36))
+    # Match the first world pose before beginning IK, including its heading.
+    ik.update_targets(clip[0])
+    root_p, root_q = ik.scaled_human_data["Hips"]
+    initial = ik.configuration.data.qpos.copy()
+    initial[:3], initial[3:7] = root_p, root_q
+    ik.configuration.update(initial)
+    # BVH proxy only. A rotating foot and a planted toe can have different speeds.
+    xy = np.array(
+        [[f[b][0][:2] for b in ("LeftFoot", "RightFoot", "LeftToe", "RightToe")] for f in clip[60:]]
+    )
+    source_v = np.linalg.norm(np.diff(xy, axis=0), axis=-1).min(axis=1) * 30
     q = np.stack([ik.retarget(frame).copy() for frame in clip])[60:]
     assert q.shape == (121, 36) and np.isfinite(q).all()
     names = [ik.model.joint(int(i)).name for i in ids]
@@ -42,6 +53,7 @@ for name, src, first in scenes:
         start=first,
         end=first + 120,
         ik_warmup_frames=60,
+        source_slowest_point_median_m_s=float(np.median(source_v)),
         xy_m=float(np.linalg.norm(q[-1, :2] - q[0, :2])),
         length_m=float(np.linalg.norm(np.diff(q[:, :2], axis=0), axis=1).sum()),
     )
