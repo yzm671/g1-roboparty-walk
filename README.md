@@ -1,3 +1,35 @@
+# G1 多段步行 V3 续训实验
+
+本分支检验第 1100 轮出现平台期后继续训练 500 轮能否改善步行。下方的原实验说明适用于未传入 `--extend` 的入口。
+
+## 续训协议
+
+从已完成的 V3 受力组末次检查点恢复 actor、critic、观测归一化、Adam 状态和自适应学习率。仿真环境及采样器按原种子 43 重新初始化。上游检查点不保存正在执行的轨迹和所有随机数生成器状态，因此不能保证逐步等同于未中断的训练。
+
+- 使用 `extension.json`，训练集仍为 60 段动作，受力足滑惩罚、网络和 PPO 超参数保持原值。CPU 64 环境 6 次更新，GPU 128 环境 16 次更新与 4096 环境 12 次更新均独立从原检查点加载。测试权重不进入正式训练。
+- 正式续训使用 4096 环境。第 1100 轮已完成，下一次更新编号为 1101，预算上限为 1600。按 100 轮间隔复测原始步行及 4 段开发动作。续训独立计算早停历史，保留连续两次全部达标和连续三次完全退化的停止条件。
+- 在新增检查点中按原优先级选模。固定选中策略后才评测 5 段历史测试及 6 段留出动作。两组均已用于先前的最终评测，本次作为回归测试。新目录 `final/base_*.json` 是上一轮选中的 V3 第 600 轮，`final/selected_*.json` 为续训候选。
+- `final/selection.json` 保留相对 V2 的开发集改进标准。另与 V3 第 600 轮比较，要求原始步行仍通过、4 段开发动作均走完、达标数不减少、综合分上升、终点和最大足滑均值不增加。另查测试和留出动作是否出现新的提前终止。检查点原件及此前导出均保留。
+
+已完成的 V3 运行目录由 `V3_RUN` 指定，其中需保留 `formal`、`preflight.json` 和 `final`。新目录由 `EXT_RUN` 指定。使用下文原实验对应的环境和数据，在同一仓库中执行。
+
+```bash
+SOURCE="$V3_RUN/formal/ppo/model_1100.pt"
+TEACHER="$V3_RUN/formal/reviews/1100/policy.pt"
+(
+  set -e
+  export CUDA_VISIBLE_DEVICES=""
+  python -m unittest test_monitor test_stance
+  python pipeline.py cpu "$PROJECT_ROOT" "$EXT_RUN/preflight" --source "$SOURCE" --teacher "$TEACHER" --extend
+)
+# CPU 验证通过并在已登记的单卡环境中执行
+python pipeline.py gpu "$PROJECT_ROOT" "$EXT_RUN" --source "$SOURCE" --teacher "$TEACHER" --extend
+# GPU 释放后执行
+CUDA_VISIBLE_DEVICES="" python pipeline.py final "$PROJECT_ROOT" "$EXT_RUN" --source "$SOURCE" --teacher "$TEACHER" --extend
+```
+
+---
+
 # G1 多段步行实验 v3 · 支撑期足滑
 
 以 [RoboParty roboparty_train](https://github.com/Roboparty/roboparty_train/tree/6ae2b90c78aa2b30f4c99f2322a2f38f2a656612) 为基础的独立仿真实验，针对 Unitree G1 29 自由度版本。代码复用上游的 RoboLab、RSL-RL 和运动转换工具。没有实机执行入口。
