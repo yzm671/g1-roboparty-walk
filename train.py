@@ -226,8 +226,8 @@ def warm_start(runner, obs):
         getattr(runner.alg, name).load_state_dict(weights, strict=True)
     with torch.inference_mode():
         actor = runner.alg.get_policy()
-        teacher = torch.jit.load(str(opt.teacher), map_location="cpu").eval()
-        expected = teacher(obs["policy"][:, :151].cpu())
+        teacher = torch.jit.load(str(opt.teacher), map_location=opt.device).eval()
+        expected = teacher(obs["policy"][:, :151]).cpu()
         actual = actor(obs).cpu()
         torch.testing.assert_close(actual, expected, rtol=2e-4, atol=2e-4)
         report["warm_start_max_action_error"] = float((actual - expected).abs().max())
@@ -279,6 +279,7 @@ try:
         interface_check(world, env.get_observations(), motion)
         folder = out / "ppo"
         runner = play.create_rsl_rl_runner(env, agent, log_dir=str(folder))
+        (out / "agent.json").write_text(json.dumps(runner.cfg, indent=2, default=str) + "\n")
         warm_start(runner, env.get_observations())
         print("Initial checks", json.dumps(report), flush=True)
         if opt.review:
@@ -289,6 +290,9 @@ try:
         else:
             runner.learn(num_learning_iterations=opt.iterations, init_at_random_ep_len=False)
         checkpoint = max(folder.glob("model_*.pt"), key=lambda x: int(x.stem.split("_")[-1]))
+        report["last_checkpoint"] = checkpoint.name
+        if opt.review:
+            checkpoint = folder / review["best"]["checkpoint"]
         runner.load(str(checkpoint), map_location=opt.device)
         inference = runner.get_inference_policy(device=opt.device)
         runner.export_policy_to_jit(path=str(folder / "exported"), filename="policy.pt")
@@ -296,8 +300,8 @@ try:
         with torch.inference_mode():
             obs = env.get_observations()
             action = inference(obs)
-            jit = torch.jit.load(str(folder / "exported/policy.pt"), map_location="cpu").eval()
-            torch.testing.assert_close(jit(obs["policy"][:8].cpu()), action[:8].cpu(), atol=2e-4, rtol=2e-4)
+            jit = torch.jit.load(str(folder / "exported/policy.pt"), map_location=opt.device).eval()
+            torch.testing.assert_close(jit(obs["policy"][:8]), action[:8], atol=2e-4, rtol=2e-4)
             obs, reward, done, _ = env.step(action)
             for tensor in (action, obs["policy"], obs["critic"], reward):
                 assert torch.isfinite(tensor).all()
@@ -327,6 +331,8 @@ try:
             actual = evaluator.run(None, {onnx_model.graph.input[0].name: one.numpy()})[0]
             np.testing.assert_allclose(actual, expected, atol=1.0e-4, rtol=1.0e-4)
             report["max_abs_onnx"] = float(np.max(np.abs(actual - expected)))
+        if opt.device.startswith("cuda"):
+            report["peak_torch_reserved_mib"] = torch.cuda.max_memory_reserved() / 2**20
         report["passed"] = True
         print(json.dumps(report), flush=True)
 except Exception as exc:
