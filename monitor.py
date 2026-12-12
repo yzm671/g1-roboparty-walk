@@ -21,6 +21,26 @@ def score(row):
     )
 
 
+def summarize(rows):
+    dev = [r for k, r in rows.items() if k.startswith("dev_")]
+    assert len(dev) == 4 and len(rows) == 5
+
+    def complete_mean(key):
+        if any(not r["success"] or r[key] is None for r in dev):
+            return None
+        return statistics.fmean(r[key] for r in dev)
+
+    return dict(
+        score=0.8 * statistics.fmean(map(score, dev)) + 0.2 * score(rows["original"]),
+        completed_dev=sum(r["success"] for r in dev),
+        pass_dev=sum(r["pass"] for r in dev),
+        original_pass=rows["original"]["pass"],
+        all_pass=all(r["pass"] for r in rows.values()),
+        dev_slip_cm=complete_mean("max_slip_cm"),
+        dev_endpoint_cm=complete_mean("endpoint_cm"),
+    )
+
+
 def decision(history):
     assert history
     # Plateau and regression are distinct from successful completion.
@@ -75,11 +95,7 @@ def train_with_reviews(runner, root, out, iterations):
             updates=it + 1,
             checkpoint=Path(path).name,
             mean_reward_100=statistics.fmean(reward) if reward else None,
-            score=0.8 * statistics.fmean(map(score, dev)) + 0.2 * score(rows["original"]),
-            completed_dev=sum(d["success"] for d in dev),
-            pass_dev=sum(d["pass"] for d in dev),
-            original_pass=rows["original"]["pass"],
-            all_pass=all(d["pass"] for d in rows.values()),
+            **summarize(rows),
         )
         history.append(entry)
         reason = decision(history)

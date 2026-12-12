@@ -5,7 +5,8 @@
       "smoke",
       64,
       6,
-      3
+      3,
+      "pressure"
     ]
   ],
   "gpu": [
@@ -13,19 +14,29 @@
       "gpu_smoke",
       128,
       16,
-      0
+      0,
+      "pressure"
     ],
     [
       "target_scale_probe",
       4096,
       12,
-      0
+      0,
+      "pressure"
+    ],
+    [
+      "control",
+      4096,
+      101,
+      100,
+      "geometry"
     ],
     [
       "formal",
       4096,
-      2400,
-      100
+      1200,
+      100,
+      "pressure"
     ]
   ]
 }

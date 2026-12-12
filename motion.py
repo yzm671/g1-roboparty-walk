@@ -2,6 +2,7 @@
 
 import math
 import torch
+from stance import StanceDistance, loaded_velocity
 from isaaclab.utils.math import quat_apply
 from isaaclab.managers import ObservationTermCfg, RewardTermCfg, TerminationTermCfg
 from robolab.tasks.manager_based.beyondmimic.mdp.commands import MotionCommand
@@ -21,6 +22,8 @@ class ClipCommand(MotionCommand):
             [[-0.05, 0.025, -0.03], [-0.05, -0.025, -0.03], [0.12, 0.03, -0.03], [0.12, -0.03, -0.03]],
             device=self.device,
         )
+        self.stance = StanceDistance(self.num_envs, self.device)
+        self.load_stats = torch.zeros(4, device=self.device, dtype=torch.long)
         self.sample_counts = torch.zeros(self.clips, device=self.device, dtype=torch.long)
         self.ended_count = torch.zeros((), device=self.device, dtype=torch.long)
         # Only gather the tracked links once. Link zero stays the pelvis.
@@ -32,6 +35,7 @@ class ClipCommand(MotionCommand):
 
     def _adaptive_sampling(self, env_ids):
         # Stratify the initial reset, then replay the original gait in an extra 5% of draws.
+        self.stance.reset(env_ids)
         n = len(env_ids)
         clips = torch.randint(self.clips, (n,), device=self.device)
         if self.first_batch and n == self.num_envs:
@@ -143,8 +147,8 @@ def track_reward(env):
     )
 
 
-def foot_slide(env):
-    """Tangential motion at near-floor sphere bottoms, no force sensor required."""
+def foot_slide(env, mode):
+    """Compare both costs on the same 50 Hz post-physics states."""
     m = env.command_manager.get_term("motion")
     data = m.robot.data
     pos = data.body_link_pos_w.torch[:, m.feet, None, :]
@@ -156,12 +160,58 @@ def foot_slide(env):
     vel = data.body_com_lin_vel_w.torch[:, m.feet, None, :] + torch.linalg.cross(
         data.body_com_ang_vel_w.torch[:, m.feet, None, :], offset, dim=-1
     )
+    sensor = env.scene["contact_forces"]
+    normal = sensor.data.normal_force_matrix_w.torch
+    # Collision-only sphere rows, one counterpart (the flat floor).
+    assert normal.shape == (m.num_envs, 8, 1, 3)
+    load = normal[:, :, 0, 2].abs().reshape(m.num_envs, 2, 4)
+    total, speed = loaded_velocity(load, vel[..., :2])
+    distance = m.stance.step(total, speed)
+    m.load_stats.add_(
+        torch.stack(
+            (
+                (total >= 20).sum(),
+                (m.stance.count == 5).sum(),
+                (distance > 0).sum(),
+                (~torch.isfinite(load)).sum(),
+            )
+        )
+    )
+    if mode == "pressure":
+        # 2 mm in one 20 ms frame equals 0.1 m/s. Limit isolated impacts.
+        return distance.clamp_max(0.02).sum(1) / 0.002
+    assert mode == "geometry"
     speed2 = vel[..., :2].square().sum(-1)
     penalty = speed2 / (speed2 + 0.16**2)
     return (near * penalty).sum((1, 2)) / near.sum((1, 2)).clamp_min(1)
 
 
-def configure(cfg):
+def verify_soles(env, motion):
+    from isaaclab_newton.physics import NewtonManager
+
+    sensor = env.scene["contact_forces"]
+    model = NewtonManager.backend.model
+    assert sensor.num_sensors == 8 and sensor.num_filter_objects == 1
+    indices = list(sensor.contact_view.sensing_indices)
+    assert len(indices) == 8 * env.num_envs
+    # Check both side, sphere ordering and robot ownership in every world.
+    for j, sid in enumerate(indices):
+        side = "left" if j % 8 < 4 else "right"
+        suffix = "" if j % 4 == 0 else f"_{j % 4}"
+        name = model.shape_label[int(sid)]
+        assert f"/env_{j // 8}/" in name and name.endswith(f"/{side}_ankle_roll_link/sphere{suffix}"), name
+    xyz = model.shape_transform.numpy()[indices[:8], :3]
+    torch.testing.assert_close(torch.tensor(xyz), motion.points.cpu().repeat(2, 1), atol=1e-6, rtol=0.0)
+    assert sensor.filter_object_names == ["Collision"]
+    return [model.shape_label[int(i)].split("/")[-1] for i in indices[:8]]
+
+
+def configure(cfg, slip):
+    cfg.scene.contact_forces.sensor_shape_prim_expr = [
+        r"/World/envs/env_[0-9]+/Robot/Geometry/.*/(left|right)_ankle_roll_link/sphere(_[123])?"
+    ]
+    cfg.scene.contact_forces.filter_shape_prim_expr = ["/World/ground/terrain/Collision"]
+    cfg.scene.contact_forces.filter_prim_paths_expr = []
     cfg.commands.motion.class_type = ClipCommand
     cfg.commands.motion.reset_on_motion_end = False
     cfg.terminations.clip_end = TerminationTermCfg(func=clip_end, time_out=False)
@@ -170,4 +220,4 @@ def configure(cfg):
     cfg.observations.policy.lookahead = ObservationTermCfg(func=lookahead)
     cfg.observations.critic.lookahead = ObservationTermCfg(func=lookahead)
     cfg.rewards.pelvis_trajectory = RewardTermCfg(func=track_reward, weight=1.0)
-    cfg.rewards.foot_slide = RewardTermCfg(func=foot_slide, weight=-0.15)
+    cfg.rewards.foot_slide = RewardTermCfg(func=foot_slide, weight=-0.15, params={"mode": slip})

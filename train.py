@@ -14,12 +14,13 @@ import torch
 cli = argparse.ArgumentParser()
 cli.add_argument("root", type=Path)
 cli.add_argument("out", type=Path)
-cli.add_argument("--source", type=Path, required=True, help="Trusted v1 multi-clip 750 checkpoint")
+cli.add_argument("--source", type=Path, required=True, help="Trusted v2 multi-clip 1000 checkpoint")
 cli.add_argument("--teacher", type=Path, required=True, help="JIT export of the same policy")
 cli.add_argument("--num-envs", type=int, default=8)
 cli.add_argument("--iterations", type=int, default=4)
 cli.add_argument("--seed", type=int, default=43)
 cli.add_argument("--device", choices=["cpu", "cuda:0"], default="cpu")
+cli.add_argument("--slip", choices=["geometry", "pressure"], default="pressure")
 cli.add_argument("--sensor-layout", action="store_true")
 cli.add_argument("--review", action="store_true")
 cli.add_argument("--interval", type=int, default=250)
@@ -46,7 +47,7 @@ from isaaclab.sim import GroundPlaneCfg
 from isaaclab.terrains import TerrainImporter
 from robolab.assets.robots import RPO_CFG
 from isaaclab_newton.sim.schemas import NewtonArticulationCfg
-from motion import configure, local_track, lookahead, FRAMES
+from motion import verify_soles, configure, local_track, lookahead, FRAMES
 
 
 with np.load(motion_file, allow_pickle=False) as data:
@@ -197,7 +198,7 @@ event_order = (
 )
 
 assert sha(asset_path) == manifest["urdf_sha256"]
-configure(cfg)
+configure(cfg, opt.slip)
 cfg.observations.policy.enable_corruption = True
 
 import gymnasium as gym
@@ -206,6 +207,7 @@ task = "G1-Multi-Walk"
 gym.register(id=task, entry_point="isaaclab.envs:ManagerBasedRLEnv", disable_env_checker=True)
 args.task = task
 report = dict(
+    slip_mode=opt.slip,
     seed=opt.seed,
     device=opt.device,
     environments=opt.num_envs,
@@ -218,19 +220,19 @@ report = dict(
 
 
 def warm_start(runner, obs):
-    # New optimizer and scheduler. Zero input columns preserve the original map.
+    # A fresh PPO optimizer for both branches. The observation layout is unchanged.
     source = torch.load(opt.source, map_location="cpu", weights_only=True)
-    assert source["iter"] == 750
-    for name, old_dim in (("actor", 157), ("critic", 295)):
+    assert source["iter"] == 1000
+    for name, old_dim in (("actor", 167), ("critic", 305)):
         weights = source[name + "_state_dict"]
         w = weights["mlp.0.weight"]
         assert w.shape[1] == old_dim
-        weights["mlp.0.weight"] = torch.nn.functional.pad(w, (0, 10))
+
         getattr(runner.alg, name).load_state_dict(weights, strict=True)
     with torch.inference_mode():
         actor = runner.alg.get_policy()
         teacher = torch.jit.load(str(opt.teacher), map_location=opt.device).eval()
-        expected = teacher(obs["policy"][:, :157]).cpu()
+        expected = teacher(obs["policy"]).cpu()
         actual = actor(obs).cpu()
         torch.testing.assert_close(actual, expected, rtol=2e-4, atol=2e-4)
         report["warm_start_max_action_error"] = float((actual - expected).abs().max())
@@ -270,6 +272,8 @@ def interface_check(world, obs, motion):
         with torch.inference_mode():
             _, reward, done, _ = env.step(torch.zeros(opt.num_envs, 29))
             assert done[0] and motion.ended_count.item() >= 1
+            assert not motion.stance.count[0].any() and not motion.stance.path[0].any()
+            report["stance_reset_checked"] = True
             assert motion.time_steps[0].item() % FRAMES <= FRAMES - 26
             assert torch.isfinite(reward).all()
             report["clip_terminal_checked"] = True
@@ -284,6 +288,7 @@ try:
         env = play.RslRlVecEnvWrapper(raw, clip_actions=agent.clip_actions)
         world = env.unwrapped
         motion = world.command_manager.get_term("motion")
+        report["sole_sensor_names"] = verify_soles(world, motion)
         interface_check(world, env.get_observations(), motion)
         if opt.sensor_layout:
             assert opt.device == "cpu"
@@ -358,6 +363,14 @@ try:
             report["max_abs_onnx"] = float(np.max(np.abs(actual - expected)))
         if opt.device.startswith("cuda"):
             report["peak_torch_reserved_mib"] = torch.cuda.max_memory_reserved() / 2**20
+        loads, stances, nonzero, invalid = motion.load_stats.tolist()
+        report.update(
+            loaded_foot_samples=loads,
+            qualified_stances=stances,
+            sliding_samples=nonzero,
+            invalid_force_samples=invalid,
+        )
+        assert min(loads, stances, nonzero) > 0 and invalid == 0, report
         report["passed"] = True
         print(json.dumps(report), flush=True)
 except Exception as exc:
