@@ -1,4 +1,5 @@
 import shutil
+import sys
 from quality import metrics
 import json, importlib.util, hashlib, os
 from pathlib import Path
@@ -7,6 +8,9 @@ from scipy.ndimage import gaussian_filter1d
 from scipy.spatial.transform import Rotation
 
 out = Path(os.environ["MULTI_DATA"])
+screen_only = sys.argv[1:] == ["--screen-only"]
+if screen_only:
+    assert out.resolve() == Path(__file__).resolve().parent and out.name.startswith("g1_candidate_")
 root = out.parents[1]
 asset = root / "data/g1_walk_pilot/unitree_ros/robots/g1_description/g1_29dof.urdf"
 sp = mujoco.MjSpec.from_file(str(asset))
@@ -140,6 +144,8 @@ for name, src, first in json.loads(plan.read_text()):
     checks.append(check)
     items.append(info)
 (out / "quality.json").write_text(json.dumps(checks, indent=2) + "\n")
+if screen_only:
+    raise SystemExit(0)
 assert len(train) >= 24
 bank = out / "train.npz"
 np.savez_compressed(bank, **export(train))
