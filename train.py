@@ -14,7 +14,7 @@ import torch
 cli = argparse.ArgumentParser()
 cli.add_argument("root", type=Path)
 cli.add_argument("out", type=Path)
-cli.add_argument("--source", type=Path, required=True, help="Trusted single-clip 4600 checkpoint")
+cli.add_argument("--source", type=Path, required=True, help="Trusted v1 multi-clip 750 checkpoint")
 cli.add_argument("--teacher", type=Path, required=True, help="JIT export of the same policy")
 cli.add_argument("--num-envs", type=int, default=8)
 cli.add_argument("--iterations", type=int, default=4)
@@ -28,7 +28,7 @@ assert opt.iterations > 0 and opt.num_envs >= 4
 root, out = opt.root.resolve(), opt.out.resolve()
 out.mkdir(parents=True, exist_ok=False)
 sha = lambda file: hashlib.sha256(file.read_bytes()).hexdigest()
-bank = root / "data/g1_multi_v1"
+bank = root / "data/g1_multi_v2"
 manifest = json.loads((bank / "manifest.json").read_text())
 assert sha(Path(__file__).with_name("scenes.json")) == manifest["plan_sha256"]
 motion_file = bank / "train.npz"
@@ -45,7 +45,7 @@ from isaaclab.sim import GroundPlaneCfg
 from isaaclab.terrains import TerrainImporter
 from robolab.assets.robots import RPO_CFG
 from isaaclab_newton.sim.schemas import NewtonArticulationCfg
-from motion import configure, local_track, FRAMES
+from motion import configure, local_track, lookahead, FRAMES
 
 
 with np.load(motion_file, allow_pickle=False) as data:
@@ -102,6 +102,8 @@ agent.logger = "tensorboard"
 agent.experiment_name = "g1_multi_walk"
 agent.max_iterations = opt.iterations
 agent.save_interval = opt.interval
+agent.algorithm.learning_rate = 1.0e-4
+agent.algorithm.desired_kl = 0.006
 cfg.seed = agent.seed
 cfg.scene.num_envs = opt.num_envs
 cfg.sim.device = opt.device
@@ -217,17 +219,17 @@ report = dict(
 def warm_start(runner, obs):
     # New optimizer and scheduler. Zero input columns preserve the original map.
     source = torch.load(opt.source, map_location="cpu", weights_only=True)
-    assert source["iter"] == 4600
-    for name, old_dim in (("actor", 151), ("critic", 289)):
+    assert source["iter"] == 750
+    for name, old_dim in (("actor", 157), ("critic", 295)):
         weights = source[name + "_state_dict"]
         w = weights["mlp.0.weight"]
         assert w.shape[1] == old_dim
-        weights["mlp.0.weight"] = torch.nn.functional.pad(w, (0, 6))
+        weights["mlp.0.weight"] = torch.nn.functional.pad(w, (0, 10))
         getattr(runner.alg, name).load_state_dict(weights, strict=True)
     with torch.inference_mode():
         actor = runner.alg.get_policy()
         teacher = torch.jit.load(str(opt.teacher), map_location=opt.device).eval()
-        expected = teacher(obs["policy"][:, :151]).cpu()
+        expected = teacher(obs["policy"][:, :157]).cpu()
         actual = actor(obs).cpu()
         torch.testing.assert_close(actual, expected, rtol=2e-4, atol=2e-4)
         report["warm_start_max_action_error"] = float((actual - expected).abs().max())
@@ -236,18 +238,20 @@ def warm_start(runner, obs):
 
 def interface_check(world, obs, motion):
     assert motion.robot.body_names[0] == "pelvis" and motion.robot.joint_names == joints
-    assert motion.clips == manifest["train_count"] == 16
+    assert motion.clips == manifest["train_count"] >= 24
     assert abs(float(motion.motion.fps.item()) * world.step_dt - 1.0) < 1e-6
     assert world.action_manager.total_action_dim == 29
-    assert obs["policy"].shape == (opt.num_envs, 157) and obs["critic"].shape == (opt.num_envs, 295)
+    assert obs["policy"].shape == (opt.num_envs, 167) and obs["critic"].shape == (opt.num_envs, 305)
     torch.testing.assert_close(obs["policy"][:, :58], motion.command, rtol=0, atol=0)
-    torch.testing.assert_close(obs["policy"][:, -6:], local_track(world))
-    torch.testing.assert_close(obs["critic"][:, -6:], local_track(world))
+    torch.testing.assert_close(obs["policy"][:, 151:157], local_track(world))
+    torch.testing.assert_close(obs["critic"][:, 289:295], local_track(world))
+    torch.testing.assert_close(obs["policy"][:, -10:], lookahead(world))
+    torch.testing.assert_close(obs["critic"][:, -10:], lookahead(world))
     active = world.event_manager.active_terms
     assert set(event_order) == {term for phase in ("startup", "interval") for term in active.get(phase, [])}
     report.update(
-        observations=157,
-        critic=295,
+        observations=167,
+        critic=305,
         actions=29,
         clips=motion.clips,
         events=list(event_order),
@@ -256,6 +260,9 @@ def interface_check(world, obs, motion):
     )
     if opt.device == "cpu":
         # Exercise the final frame of the last clip and one ordinary transition.
+        motion.time_steps[0] = FRAMES - 1
+        torch.testing.assert_close(lookahead(world)[0, 2:], torch.zeros(8), atol=1e-6, rtol=0)
+        report["no_preview_leak"] = True
         motion.time_steps[0] = motion.clips * FRAMES - 1
         motion.time_steps[1] = 0
         motion.refresh_body_reference()
@@ -306,10 +313,10 @@ try:
             for tensor in (action, obs["policy"], obs["critic"], reward):
                 assert torch.isfinite(tensor).all()
         report["updated_track_weight_norm"] = float(
-            runner.alg.actor.state_dict()["mlp.0.weight"][:, 151:].norm()
+            runner.alg.actor.state_dict()["mlp.0.weight"][:, 157:].norm()
         )
         assert report["updated_track_weight_norm"] > 0
-        if opt.device == "cpu" and opt.num_envs >= 16 and opt.iterations >= 12:
+        if opt.device == "cpu" and opt.num_envs >= manifest["train_count"]:
             assert int(motion.sample_counts.min()) > 0
         report.update(
             checkpoint=checkpoint.name,

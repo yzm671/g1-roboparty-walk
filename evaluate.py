@@ -139,6 +139,9 @@ def simulate(actor, it, asset, ref_file, extended=True, seed=None):
     last = np.zeros(29, dtype=np.float32)
     refyaw = R.from_quat(rquat).as_euler("ZYX")[:, 0]
 
+    jac_com = np.empty((3, m.nv))
+    pelvis_id = m.body("pelvis").id
+
     def observe(k):
         mat = d.xmat[m.body("pelvis").id].reshape(3, 3)
         fields = [
@@ -170,6 +173,16 @@ def simulate(actor, it, asset, ref_file, extended=True, seed=None):
                     3,
                 )
             )
+            if extended == "preview":
+                mj.mj_jacBodyCom(m, d, jac_com, None, pelvis_id)
+                dx, dy = ref["body_lin_vel_w"][k, pel, :2] - (jac_com @ d.qvel)[:2]
+                future = [c * dx + s * dy, c * dy - s * dx]
+                for horizon in (10, 20):
+                    j = min(k + horizon, N - 1)
+                    dx, dy = (rpos[j, :2] - rpos[k, :2]) / 0.4
+                    delta = refyaw[j] - refyaw[k]
+                    future.extend([c * dx + s * dy, c * dy - s * dx, np.sin(delta), 1 - np.cos(delta)])
+                fields.append(np.clip(future, -3, 3))
         return np.concatenate(fields).astype(np.float32)
 
     rows = []
@@ -277,12 +290,12 @@ def simulate(actor, it, asset, ref_file, extended=True, seed=None):
     return report
 
 
-def evaluate(root, policy, split="dev", extended=True, seed=None):
-    assert split in ("train", "dev", "test")
+def evaluate(root, policy, split="dev", extended="preview", seed=None):
+    assert split in ("train", "dev", "test", "holdout")
     it = read(INTERFACE)
     asset = root / "data/g1_walk_pilot/unitree_ros/robots/g1_description/g1_29dof.xml"
     original = root / "outputs/g1_walk_pilot/g1_walk_official_50hz.npz"
-    data = root / "data/g1_multi_v1"
+    data = root / "data/g1_multi_v2"
     plan = read(data / "manifest.json")
     assert sha(asset) == plan["xml_sha256"] and sha(original) == it["motion_sha256"]
     assert sha(Path(__file__).with_name("scenes.json")) == plan["plan_sha256"]
@@ -309,11 +322,11 @@ if __name__ == "__main__":
     cli.add_argument("root", type=Path)
     cli.add_argument("policy", type=Path)
     cli.add_argument("output", type=Path)
-    cli.add_argument("--split", choices=["train", "dev", "test"], default="dev")
-    cli.add_argument("--legacy", action="store_true")
+    cli.add_argument("--split", choices=["train", "dev", "test", "holdout"], default="dev")
+    cli.add_argument("--v1", action="store_true")
     cli.add_argument("--seed", type=int)
     opt = cli.parse_args()
-    result = evaluate(opt.root, opt.policy, opt.split, not opt.legacy, opt.seed)
+    result = evaluate(opt.root, opt.policy, opt.split, True if opt.v1 else "preview", opt.seed)
     write(opt.output, result)
     for name, row in result["results"].items():
         print(name, row["steps"], row["endpoint_cm"], row["pass"])

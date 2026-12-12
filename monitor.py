@@ -26,9 +26,15 @@ def decision(history):
     # Plateau and regression are distinct from successful completion.
     if len(history) >= 2 and all(r["all_pass"] for r in history[-2:]):
         return "accepted_dev_twice"
-    if history[-1]["iteration"] >= 1500 and len(history) >= 4:
-        older = max(r["score"] for r in history[:-3])
-        recent = max(r["score"] for r in history[-3:])
+    if (
+        len(history) >= 3
+        and history[-1]["iteration"] >= 400
+        and all(x.get("completed_dev", 1) == 0 and not x.get("original_pass") for x in history[-3:])
+    ):
+        return "dev_collapse"
+    if history[-1]["iteration"] >= 800 and len(history) >= 5:
+        older = max(r["score"] for r in history[:-4])
+        recent = max(r["score"] for r in history[-4:])
         if recent <= older + 0.01:
             return "dev_plateau"
     return None
@@ -77,7 +83,15 @@ def train_with_reviews(runner, root, out, iterations):
         )
         history.append(entry)
         reason = decision(history)
-        best = max(history, key=lambda record: (record["all_pass"], record["score"]))
+        best = max(
+            history,
+            key=lambda record: (
+                record["all_pass"],
+                record["original_pass"],
+                record["pass_dev"],
+                record["score"],
+            ),
+        )
         state = dict(best=best, history=history, stop=reason or ("budget" if it + 1 == iterations else None))
         write(reviews / "state.tmp", state)
         (reviews / "state.tmp").replace(reviews / "state.json")

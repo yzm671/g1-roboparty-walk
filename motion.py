@@ -1,6 +1,8 @@
 """Independent finite clips in one vectorized BeyondMimic environment."""
 
+import math
 import torch
+from isaaclab.utils.math import quat_apply
 from isaaclab.managers import ObservationTermCfg, RewardTermCfg, TerminationTermCfg
 from robolab.tasks.manager_based.beyondmimic.mdp.commands import MotionCommand
 
@@ -13,6 +15,12 @@ class ClipCommand(MotionCommand):
         assert self.motion.time_step_total % FRAMES == 0
         self.clips = self.motion.time_step_total // FRAMES
         self.fresh = torch.zeros_like(self.time_steps, dtype=torch.bool)
+        self.first_batch = True
+        self.feet = [self.robot.body_names.index(side + "_ankle_roll_link") for side in ("left", "right")]
+        self.points = torch.tensor(
+            [[-0.05, 0.025, -0.03], [-0.05, -0.025, -0.03], [0.12, 0.03, -0.03], [0.12, -0.03, -0.03]],
+            device=self.device,
+        )
         self.sample_counts = torch.zeros(self.clips, device=self.device, dtype=torch.long)
         self.ended_count = torch.zeros((), device=self.device, dtype=torch.long)
         # Only gather the tracked links once. Link zero stays the pelvis.
@@ -23,16 +31,25 @@ class ClipCommand(MotionCommand):
         self.motion._body_indexes = slice(None)
 
     def _adaptive_sampling(self, env_ids):
-        # Equal clip weights, independent phase. At least 26 steps remain.
+        # Stratify the initial reset, then replay the original gait in an extra 5% of draws.
         n = len(env_ids)
         clips = torch.randint(self.clips, (n,), device=self.device)
+        if self.first_batch and n == self.num_envs:
+            clips = torch.randperm(n, device=self.device) % self.clips
+            self.first_batch = False
+        else:
+            clips[torch.rand(n, device=self.device) < 0.05] = 0
         phase = torch.randint(FRAMES - 25, (n,), device=self.device)
-        phase[torch.rand(n, device=self.device) < 0.25] = 0
+        phase[torch.rand(n, device=self.device) < 0.4] = 0
         self.time_steps[env_ids] = clips * FRAMES + phase
         self.fresh[env_ids] = True
         self.sample_counts.scatter_add_(0, clips, torch.ones_like(clips))
-        self.metrics["sampling_entropy"].fill_(1.0)
-        self.metrics["sampling_top1_prob"].fill_(1.0 / self.clips)
+        prob = self.sample_counts.float() / self.sample_counts.sum().clamp_min(1)
+        self.metrics["sampling_entropy"][:] = -(prob * prob.clamp_min(1e-9).log()).sum() / math.log(
+            self.clips
+        )
+        self.metrics["sampling_top1_prob"][:] = prob.max()
+        self.metrics["sampling_top1_bin"][:] = prob.argmax() / self.clips
 
     def _update_command(self):
         # IsaacLab computes terminations, resets, then advances commands.
@@ -84,9 +101,64 @@ def local_track(env):
     ).clamp(-3, 3)
 
 
+def lookahead(env):
+    """Local velocity error, plus reference motion over 0.2 and 0.4 seconds."""
+    m = env.command_manager.get_term("motion")
+    idx = m.time_steps
+    last = (idx // FRAMES + 1) * FRAMES - 1
+    data = m.robot.data
+    yaw = yaw_xyzw(data.body_quat_w.torch[:, 0])
+    ryaw = yaw_xyzw(m.motion.root_body_quat_w[idx])
+    c, s = yaw.cos(), yaw.sin()
+
+    def rotate(xy):
+        x, y = xy.unbind(-1)
+        return [c * x + s * y, c * y - s * x]
+
+    # The reference converter uses COM velocities.
+    fields = rotate(m.motion.root_body_lin_vel_w[idx, :2] - data.body_com_lin_vel_w.torch[:, 0, :2])
+    for horizon in (10, 20):
+        k = torch.minimum(idx + horizon, last)
+        fields.extend(rotate((m.motion.root_body_pos_w[k, :2] - m.motion.root_body_pos_w[idx, :2]) / 0.4))
+        dyaw = yaw_xyzw(m.motion.root_body_quat_w[k]) - ryaw
+        fields.extend([dyaw.sin(), 1 - dyaw.cos()])
+    return torch.stack(fields, dim=1).clamp(-3, 3)
+
+
 def track_reward(env):
-    x, y, _, one_minus_cos, _, _ = local_track(env).unbind(-1)
-    return torch.exp(-4 * (x.square() + y.square()) - 8 * one_minus_cos)
+    """Longer-range recovery alongside the precise near-target reward."""
+    m = env.command_manager.get_term("motion")
+    data = m.robot.data
+    ref = m.motion
+    idx = m.time_steps
+    dp = ref.root_body_pos_w[idx, :2] + env.scene.env_origins[:, :2] - data.body_pos_w.torch[:, 0, :2]
+    dv = ref.root_body_lin_vel_w[idx, :2] - data.body_com_lin_vel_w.torch[:, 0, :2]
+    d2 = dp.square().sum(-1)
+    dyaw = yaw_xyzw(ref.root_body_quat_w[idx]) - yaw_xyzw(data.body_quat_w.torch[:, 0])
+    return (
+        0.40 / (1 + d2 / 0.12**2)
+        + 0.30 / (1 + d2 / 0.60**2)
+        + 0.15 / (1 + dv.square().sum(-1) / 0.5**2)
+        + 0.15 * torch.exp(-8 * (1 - dyaw.cos()))
+    )
+
+
+def foot_slide(env):
+    """Tangential motion at near-floor sphere bottoms, no force sensor required."""
+    m = env.command_manager.get_term("motion")
+    data = m.robot.data
+    pos = data.body_link_pos_w.torch[:, m.feet, None, :]
+    quat = data.body_quat_w.torch[:, m.feet, None, :].expand(-1, -1, 4, -1)
+    points = pos + quat_apply(quat, m.points.expand(m.num_envs, 2, 4, 3))
+    points[..., 2] -= 0.005
+    near = points[..., 2] - env.scene.env_origins[:, None, None, 2] < 0.006
+    offset = points - data.body_com_pos_w.torch[:, m.feet, None, :]
+    vel = data.body_com_lin_vel_w.torch[:, m.feet, None, :] + torch.linalg.cross(
+        data.body_com_ang_vel_w.torch[:, m.feet, None, :], offset, dim=-1
+    )
+    speed2 = vel[..., :2].square().sum(-1)
+    penalty = speed2 / (speed2 + 0.16**2)
+    return (near * penalty).sum((1, 2)) / near.sum((1, 2)).clamp_min(1)
 
 
 def configure(cfg):
@@ -95,4 +167,7 @@ def configure(cfg):
     cfg.terminations.clip_end = TerminationTermCfg(func=clip_end, time_out=False)
     cfg.observations.policy.local_track = ObservationTermCfg(func=local_track)
     cfg.observations.critic.local_track = ObservationTermCfg(func=local_track)
-    cfg.rewards.pelvis_trajectory = RewardTermCfg(func=track_reward, weight=0.5)
+    cfg.observations.policy.lookahead = ObservationTermCfg(func=lookahead)
+    cfg.observations.critic.lookahead = ObservationTermCfg(func=lookahead)
+    cfg.rewards.pelvis_trajectory = RewardTermCfg(func=track_reward, weight=1.0)
+    cfg.rewards.foot_slide = RewardTermCfg(func=foot_slide, weight=-0.15)

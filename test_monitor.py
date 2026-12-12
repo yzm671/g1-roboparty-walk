@@ -5,8 +5,8 @@ from monitor import decision, score
 class SelectionTest(unittest.TestCase):
     def test_review(self):
         history = [
-            dict(iteration=250 * (i + 1), score=value, all_pass=False)
-            for i, value in enumerate([0.1, 0.2, 0.3, 0.299, 0.3, 0.309])
+            dict(iteration=100 * (i + 1), score=value, all_pass=False)
+            for i, value in enumerate([0.1, 0.2, 0.29, 0.3, 0.299, 0.3, 0.308, 0.309])
         ]
         self.assertIsNone(decision(history[:-1]))
         self.assertEqual(decision(history), "dev_plateau")
@@ -16,6 +16,14 @@ class SelectionTest(unittest.TestCase):
         self.assertIsNone(decision(history))
         history[-2]["all_pass"] = True
         self.assertEqual(decision(history), "accepted_dev_twice")
+
+    def test_collapse(self):
+        bad = [
+            dict(iteration=100 * (i + 1), score=0.08, all_pass=False, original_pass=False, completed_dev=0)
+            for i in range(4)
+        ]
+        self.assertIsNone(decision(bad[:-1]))
+        self.assertEqual(decision(bad), "dev_collapse")
 
     def test_missing_metrics(self):
         early = dict(success=False, steps=201)
