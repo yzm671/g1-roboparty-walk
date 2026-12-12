@@ -20,6 +20,7 @@ cli.add_argument("--num-envs", type=int, default=8)
 cli.add_argument("--iterations", type=int, default=4)
 cli.add_argument("--seed", type=int, default=43)
 cli.add_argument("--device", choices=["cpu", "cuda:0"], default="cpu")
+cli.add_argument("--sensor-layout", action="store_true")
 cli.add_argument("--review", action="store_true")
 cli.add_argument("--interval", type=int, default=250)
 opt = cli.parse_args()
@@ -284,6 +285,23 @@ try:
         world = env.unwrapped
         motion = world.command_manager.get_term("motion")
         interface_check(world, env.get_observations(), motion)
+        if opt.sensor_layout:
+            assert opt.device == "cpu"
+            from isaaclab_newton.physics import NewtonManager
+
+            m = NewtonManager.backend.model
+            sensor = world.scene["contact_forces"]
+            snap = dict(
+                names=list(sensor.sensor_names),
+                shapes=[
+                    [i, n, int(m.shape_body.numpy()[i]), m.shape_transform.numpy()[i].tolist()]
+                    for i, n in enumerate(m.shape_label)
+                    if "ground" in n.lower() or "env_0/" in n
+                ],
+            )
+            (out / "layout.json").write_text(json.dumps(snap, indent=2))
+            print("Saved contact sensor layout", flush=True)
+            raise SystemExit(0)
         folder = out / "ppo"
         runner = play.create_rsl_rl_runner(env, agent, log_dir=str(folder))
         (out / "agent.json").write_text(json.dumps(runner.cfg, indent=2, default=str) + "\n")

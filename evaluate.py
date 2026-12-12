@@ -67,7 +67,7 @@ def contacts(m, d, floor, feet):
     return forces.tolist(), speeds, sorted(others)
 
 
-def simulate(actor, it, asset, ref_file, extended=True, seed=None):
+def simulate(actor, it, asset, ref_file, extended=True, seed=None, observer=None):
     with np.load(ref_file, allow_pickle=False) as data:
         ref = {k: data[k] for k in data.files}
     bn = ref["body_names"].tolist()
@@ -240,6 +240,8 @@ def simulate(actor, it, asset, ref_file, extended=True, seed=None):
             world_error = float(np.linalg.norm(actual - expected, axis=1).mean())
             angle = float(np.degrees(np.arccos(np.clip(d.xmat[torso, 8], -1, 1))))
             forces, speeds, other = contacts(m, d, floor, feet)
+            if observer is not None:
+                observer(m,d,floor,feet,forces,speeds)
             # IsaacLab termination is evaluated before the motion command is advanced.
             if abs(d.xpos[torso, 2] - ref["body_pos_w"][k, rids[t], 2]) > 0.25:
                 reasons.append("anchor_pos")
