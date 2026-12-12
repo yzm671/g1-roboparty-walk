@@ -1,6 +1,7 @@
 """Screen new training-only windows. Do not modify the current training or evaluation bank."""
 
 import argparse
+import hashlib
 from pathlib import Path
 import os
 import json
@@ -63,20 +64,45 @@ def main():
     p.add_argument("lafan", type=Path)
     p.add_argument("gmr_python", type=Path)
     p.add_argument("output", type=Path)
+    p.add_argument("--resume", type=Path, help="Existing candidate directory from an interrupted IK pass")
     args = p.parse_args()
     bank = args.root / "data/g1_multi_v2"
     original = json.loads((bank / "manifest.json").read_text())
     scenes = windows(original, args.lafan)
     assert scenes
-    work = Path(tempfile.mkdtemp(prefix="g1_candidate_", dir=args.root / "data"))
-    print("Screening", len(scenes), "under", work, flush=True)
-    (work / "refs").mkdir()
     here = Path(__file__).resolve().parent
-    for f in ("ik.py", "prepare.py", "quality.py"):
-        shutil.copyfile(here / f, work / f)
-    (work / "scenes.json").write_text(json.dumps(scenes, indent=2))
+    code = ("ik.py", "prepare.py", "quality.py")
+    if args.resume:
+        work = args.resume.resolve()
+        assert work.parent == bank.parent.resolve() and work.name.startswith("g1_candidate_")
+        assert json.loads((work / "scenes.json").read_text()) == scenes
+        assert all((work / f).read_bytes() == (here / f).read_bytes() for f in code)
+        assert not (work / "train.npz").exists()
+    else:
+        work = Path(tempfile.mkdtemp(prefix="g1_candidate_", dir=args.root / "data"))
+        (work / "refs").mkdir()
+        for f in code:
+            shutil.copyfile(here / f, work / f)
+        (work / "scenes.json").write_text(json.dumps(scenes, indent=2))
+    pending = []
+    for name, src, start in scenes:
+        meta = work / "refs" / (name + ".json")
+        raw = work / "refs" / (name + "_ik.npz")
+        if not (raw.is_file() and meta.is_file()):
+            pending.append([name, src, start])
+            continue
+        row = json.loads(meta.read_text())
+        assert (name, src + ".bvh", start) == (row["name"], row["source"], row["start"])
+        assert row["sha256"] == hashlib.sha256((args.lafan / row["source"]).read_bytes()).hexdigest()
+        q = load(raw)["qpos"]
+        assert q.shape == (121, 36) and np.isfinite(q).all()
+    print("Screening", len(scenes), "under", work, "remaining IK", len(pending), flush=True)
     env = dict(os.environ, CUDA_VISIBLE_DEVICES="", MULTI_DATA=str(work), LAFAN_DIR=str(args.lafan))
-    subprocess.run([args.gmr_python, "-IB", work / "ik.py"], env=env, check=True)
+    if pending:
+        plan = Path(tempfile.mkdtemp(prefix="ik_", dir=work))
+        shutil.copyfile(work / "ik.py", plan / "ik.py")
+        (plan / "scenes.json").write_text(json.dumps(pending, indent=2))
+        subprocess.run([args.gmr_python, "-IB", plan / "ik.py"], env=env, check=True)
     subprocess.run([sys.executable, "-B", work / "prepare.py", "--screen-only"], env=env, check=True)
     quality = json.loads((work / "quality.json").read_text())
     prior = [
