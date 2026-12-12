@@ -1,0 +1,97 @@
+"""Checkpoint selection: development data only, no test access during PPO."""
+
+from pathlib import Path
+import json
+import statistics
+
+
+def score(row):
+    # Partial credit for survival, then tracking quality and strict acceptance.
+    # No credit for a missing endpoint or an unmeasurable stance.
+    if not row["success"]:
+        return 0.4 * row["steps"] / 201
+    endpoint = row["endpoint_cm"]
+    slip = row["max_slip_cm"]
+    return (
+        0.45
+        + 0.20 / (1 + endpoint / 10)
+        + 0.1 / (1 + row["mean_cm"] / 5)
+        + (0.10 / (1 + slip / 2) if slip is not None else 0.0)
+        + 0.15 * row["pass"]
+    )
+
+
+def decision(history):
+    assert history
+    # Plateau and regression are distinct from successful completion.
+    if len(history) >= 2 and all(r["all_pass"] for r in history[-2:]):
+        return "accepted_dev_twice"
+    if history[-1]["iteration"] >= 1500 and len(history) >= 4:
+        older = max(r["score"] for r in history[:-3])
+        recent = max(r["score"] for r in history[-3:])
+        if recent <= older + 0.01:
+            return "dev_plateau"
+    return None
+
+
+class StopTraining(Exception):
+    pass
+
+
+def train_with_reviews(runner, root, out, iterations):
+    from evaluate import evaluate, write
+
+    save = runner.save
+    reviews = out / "reviews"
+    reviews.mkdir()
+    history = []
+    seen = set()
+
+    def save_and_review(path, infos=None):
+        it = runner.current_learning_iteration
+        if it in seen:
+            return
+        save(path, infos)
+        seen.add(it)
+        if it == 0 and iterations > 1:
+            return
+        directory = reviews / str(it)
+        directory.mkdir()
+        runner.export_policy_to_jit(path=str(directory), filename="policy.pt")
+        results = evaluate(root, directory / "policy.pt", split="dev")
+        write(directory / "results.json", results)
+        rows = results["results"]
+        dev = [row for name, row in rows.items() if name.startswith("dev_")]
+        assert len(dev) == 4 and len(rows) == 5
+        reward = list(runner.logger.rewbuffer)
+        entry = dict(
+            iteration=it,
+            updates=it + 1,
+            checkpoint=Path(path).name,
+            mean_reward_100=statistics.fmean(reward) if reward else None,
+            score=0.8 * statistics.fmean(map(score, dev)) + 0.2 * score(rows["original"]),
+            completed_dev=sum(d["success"] for d in dev),
+            pass_dev=sum(d["pass"] for d in dev),
+            original_pass=rows["original"]["pass"],
+            all_pass=all(d["pass"] for d in rows.values()),
+        )
+        history.append(entry)
+        reason = decision(history)
+        best = max(history, key=lambda record: (record["all_pass"], record["score"]))
+        state = dict(best=best, history=history, stop=reason or ("budget" if it + 1 == iterations else None))
+        write(reviews / "state.tmp", state)
+        (reviews / "state.tmp").replace(reviews / "state.json")
+        print("Development review", json.dumps(entry), "stop", state["stop"], flush=True)
+        if reason:
+            raise StopTraining(reason)
+
+    runner.save = save_and_review
+    try:
+        runner.learn(num_learning_iterations=iterations, init_at_random_ep_len=False)
+    except StopTraining as stop:
+        runner.logger.stop_logging_writer()
+        print("Clean stop after checkpoint", str(stop), flush=True)
+    finally:
+        runner.save = save
+    assert history, "No checkpoint reviews"
+    return json.loads((reviews / "state.json").read_text())

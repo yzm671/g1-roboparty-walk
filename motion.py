@@ -1,4 +1,5 @@
 """Independent finite clips in one vectorized BeyondMimic environment."""
+
 import torch
 from isaaclab.managers import ObservationTermCfg, RewardTermCfg, TerminationTermCfg
 from robolab.tasks.manager_based.beyondmimic.mdp.commands import MotionCommand
@@ -26,7 +27,7 @@ class ClipCommand(MotionCommand):
         n = len(env_ids)
         clips = torch.randint(self.clips, (n,), device=self.device)
         phase = torch.randint(FRAMES - 25, (n,), device=self.device)
-        phase[torch.rand(n, device=self.device) < .25] = 0
+        phase[torch.rand(n, device=self.device) < 0.25] = 0
         self.time_steps[env_ids] = clips * FRAMES + phase
         self.fresh[env_ids] = True
         self.sample_counts.scatter_add_(0, clips, torch.ones_like(clips))
@@ -52,7 +53,7 @@ def clip_end(env):
 
 def yaw_xyzw(quat):
     x, y, z, w = quat.unbind(-1)
-    return torch.atan2(2 * (w*z + x*y), 1 - 2 * (y*y + z*z))
+    return torch.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
 
 
 def local_track(env):
@@ -63,11 +64,24 @@ def local_track(env):
     yaw = yaw_xyzw(data.body_quat_w.torch[:, 0])
     dyaw = yaw_xyzw(motion.motion.root_body_quat_w[idx]) - yaw
     c, s = yaw.cos(), yaw.sin()
-    delta = motion.motion.root_body_pos_w[idx, :2] + env.scene.env_origins[:, :2] - data.body_pos_w.torch[:, 0, :2]
+    delta = (
+        motion.motion.root_body_pos_w[idx, :2]
+        + env.scene.env_origins[:, :2]
+        - data.body_pos_w.torch[:, 0, :2]
+    )
     dx, dy = delta.unbind(-1)
     vx, vy = motion.motion.root_body_lin_vel_w[idx, :2].unbind(-1)
-    return torch.stack(((c*dx+s*dy)/.3, (c*dy-s*dx)/.3, dyaw.sin(), 1-dyaw.cos(),
-                        c*vx+s*vy, c*vy-s*vx), dim=1).clamp(-3, 3)
+    return torch.stack(
+        (
+            (c * dx + s * dy) / 0.3,
+            (c * dy - s * dx) / 0.3,
+            dyaw.sin(),
+            1 - dyaw.cos(),
+            c * vx + s * vy,
+            c * vy - s * vx,
+        ),
+        dim=1,
+    ).clamp(-3, 3)
 
 
 def track_reward(env):
@@ -81,4 +95,4 @@ def configure(cfg):
     cfg.terminations.clip_end = TerminationTermCfg(func=clip_end, time_out=False)
     cfg.observations.policy.local_track = ObservationTermCfg(func=local_track)
     cfg.observations.critic.local_track = ObservationTermCfg(func=local_track)
-    cfg.rewards.pelvis_trajectory = RewardTermCfg(func=track_reward, weight=.5)
+    cfg.rewards.pelvis_trajectory = RewardTermCfg(func=track_reward, weight=0.5)

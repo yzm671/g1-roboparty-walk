@@ -1,4 +1,5 @@
 """G1 multi-clip PPO. Run from an isolated RoboParty environment."""
+
 import argparse
 import contextlib
 import hashlib
@@ -19,7 +20,10 @@ cli.add_argument("--num-envs", type=int, default=8)
 cli.add_argument("--iterations", type=int, default=4)
 cli.add_argument("--seed", type=int, default=43)
 cli.add_argument("--device", choices=["cpu", "cuda:0"], default="cpu")
+cli.add_argument("--review", action="store_true")
+cli.add_argument("--interval", type=int, default=250)
 opt = cli.parse_args()
+assert opt.interval >= 1
 assert opt.iterations > 0 and opt.num_envs >= 4
 root, out = opt.root.resolve(), opt.out.resolve()
 out.mkdir(parents=True, exist_ok=False)
@@ -29,7 +33,9 @@ manifest = json.loads((bank / "manifest.json").read_text())
 assert sha(Path(__file__).with_name("scenes.json")) == manifest["plan_sha256"]
 motion_file = bank / "train.npz"
 assert sha(motion_file) == manifest["train_sha256"]
-spec = importlib.util.spec_from_file_location("robolab_official_play", root / "repo/robolab/scripts/rsl_rl/play.py")
+spec = importlib.util.spec_from_file_location(
+    "robolab_official_play", root / "repo/robolab/scripts/rsl_rl/play.py"
+)
 play = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(play)
 
@@ -62,31 +68,45 @@ for idx, (patterns, effort, speed, armature) in enumerate(motor_groups):
     assert matching and not set(scales).intersection(matching)
     stiffness = armature * freq**2
     limits = {
-        "joint_effort_limit": effort, "joint_velocity_limit": speed,
+        "joint_effort_limit": effort,
+        "joint_velocity_limit": speed,
     }
     actuator = IdealPDActuatorCfg
     limits["actuator_effort_limit"] = effort
     actuators[f"g1_motor_group_{idx}"] = actuator(
-        joint_names_expr=matching, **limits,
-        stiffness=stiffness, damping=4.0 * armature * freq, armature=armature,
+        joint_names_expr=matching,
+        **limits,
+        stiffness=stiffness,
+        damping=4.0 * armature * freq,
+        armature=armature,
     )
     scales.update({name: 0.25 * effort / stiffness for name in matching})
 assert set(scales) == set(joints)
 
-args = play._parse_args([
-    "--task=RPO-BeyondMimic", f"--num_envs={opt.num_envs}", f"--device={opt.device}", "--viz=none",
-    f"--seed={opt.seed}", "--train_env_cfg", "physics=newton_mjwarp", f"agent.device={opt.device}",
-])
+args = play._parse_args(
+    [
+        "--task=RPO-BeyondMimic",
+        f"--num_envs={opt.num_envs}",
+        f"--device={opt.device}",
+        "--viz=none",
+        f"--seed={opt.seed}",
+        "--train_env_cfg",
+        "physics=newton_mjwarp",
+        f"agent.device={opt.device}",
+    ]
+)
 cfg, agent = play.resolve_task_config(args.task, args.agent, play_mode=False)
 agent.device = opt.device
 agent.seed = opt.seed
 agent.logger = "tensorboard"
 agent.experiment_name = "g1_multi_walk"
 agent.max_iterations = opt.iterations
-agent.save_interval = 250
+agent.save_interval = opt.interval
 cfg.seed = agent.seed
 cfg.scene.num_envs = opt.num_envs
 cfg.sim.device = opt.device
+
+
 class LocalFlatTerrain(TerrainImporter):
     def import_ground_plane(self, name, size=None):
         prim = f"{self.cfg.prim_path}/{name}"
@@ -101,6 +121,7 @@ class LocalFlatTerrain(TerrainImporter):
         ground.func(prim, ground)
         self.terrain_prim_paths.append(prim)
 
+
 cfg.scene.terrain.class_type = LocalFlatTerrain
 cfg.scene.terrain.visual_material = None
 cfg.scene.contact_forces.debug_vis = False
@@ -108,7 +129,8 @@ cfg.log_dir = str(out / "ppo")
 
 asset_path = root / "data/g1_walk_pilot/unitree_ros/robots/g1_description/g1_29dof.urdf"
 spawn = RPO_CFG.spawn.replace(
-    asset_path=str(asset_path), usd_dir=str(root / "runtime/g1_contact_unitree_import_1"),
+    asset_path=str(asset_path),
+    usd_dir=str(root / "runtime/g1_contact_unitree_import_1"),
     merge_fixed_joints=False,
     articulation_props=[NewtonArticulationCfg(self_collision_enabled=True)],
 )
@@ -117,12 +139,17 @@ cfg.scene.robot = ArticulationCfg(
     prim_path="{ENV_REGEX_NS}/Robot",
     spawn=spawn,
     init_state=ArticulationCfg.InitialStateCfg(
-        pos=(0.0,0.0,0.76), joint_pos={
-            ".*_hip_pitch_joint": -0.312, ".*_knee_joint": 0.669,
-            ".*_ankle_pitch_joint": -0.363, ".*_elbow_joint": 0.6,
-            "left_shoulder_roll_joint": 0.2, "right_shoulder_roll_joint": -0.2,
+        pos=(0.0, 0.0, 0.76),
+        joint_pos={
+            ".*_hip_pitch_joint": -0.312,
+            ".*_knee_joint": 0.669,
+            ".*_ankle_pitch_joint": -0.363,
+            ".*_elbow_joint": 0.6,
+            "left_shoulder_roll_joint": 0.2,
+            "right_shoulder_roll_joint": -0.2,
             ".*_shoulder_pitch_joint": 0.2,
-        }, joint_vel={".*": 0.0},
+        },
+        joint_vel={".*": 0.0},
     ),
     soft_joint_pos_limit_factor=0.90,
     joint_ordering=joints,
@@ -134,10 +161,20 @@ cfg.actions.joint_pos.scale = scales
 cfg.commands.motion.motion_file = str(motion_file)
 cfg.commands.motion.anchor_body_name = "torso_link"
 cfg.commands.motion.body_names = [
-    "pelvis", "torso_link", "left_hip_roll_link", "right_hip_roll_link",
-    "left_knee_link", "right_knee_link", "left_ankle_roll_link", "right_ankle_roll_link",
-    "left_shoulder_roll_link", "right_shoulder_roll_link", "left_elbow_link", "right_elbow_link",
-    "left_wrist_yaw_link", "right_wrist_yaw_link",
+    "pelvis",
+    "torso_link",
+    "left_hip_roll_link",
+    "right_hip_roll_link",
+    "left_knee_link",
+    "right_knee_link",
+    "left_ankle_roll_link",
+    "right_ankle_roll_link",
+    "left_shoulder_roll_link",
+    "right_shoulder_roll_link",
+    "left_elbow_link",
+    "right_elbow_link",
+    "left_wrist_yaw_link",
+    "right_wrist_yaw_link",
 ]
 assert set(cfg.commands.motion.body_names).issubset(bodies)
 cfg.commands.motion.quaternion_order = "xyzw"
@@ -145,9 +182,15 @@ cfg.commands.motion.debug_vis = False
 cfg.events.base_com.params["asset_cfg"].body_names = ["torso_link", "pelvis"]
 
 event_order = (
-    "randomize_rigid_body_material", "foot_torsional_friction", "randomize_joint_default_pos",
-    "add_base_mass", "base_com", "scale_link_mass", "scale_actuator_gains",
-    "scale_joint_parameters", "randomize_push_robot",
+    "randomize_rigid_body_material",
+    "foot_torsional_friction",
+    "randomize_joint_default_pos",
+    "add_base_mass",
+    "base_com",
+    "scale_link_mass",
+    "scale_actuator_gains",
+    "scale_joint_parameters",
+    "randomize_push_robot",
 )
 
 assert sha(asset_path) == manifest["urdf_sha256"]
@@ -159,9 +202,16 @@ import gymnasium as gym
 task = "G1-Multi-Walk"
 gym.register(id=task, entry_point="isaaclab.envs:ManagerBasedRLEnv", disable_env_checker=True)
 args.task = task
-report = dict(seed=opt.seed, device=opt.device, environments=opt.num_envs, passed=False,
-              motion_sha256=sha(motion_file), source_sha256=sha(opt.source),
-              manifest_sha256=sha(bank / "manifest.json"), iterations_requested=opt.iterations)
+report = dict(
+    seed=opt.seed,
+    device=opt.device,
+    environments=opt.num_envs,
+    passed=False,
+    motion_sha256=sha(motion_file),
+    source_sha256=sha(opt.source),
+    manifest_sha256=sha(bank / "manifest.json"),
+    iterations_requested=opt.iterations,
+)
 
 
 def warm_start(runner, obs):
@@ -180,14 +230,14 @@ def warm_start(runner, obs):
         expected = teacher(obs["policy"][:, :151].cpu())
         actual = actor(obs).cpu()
         torch.testing.assert_close(actual, expected, rtol=2e-4, atol=2e-4)
-        report["warm_start_max_action_error"] = float((actual-expected).abs().max())
+        report["warm_start_max_action_error"] = float((actual - expected).abs().max())
         report["initial_action_std_mean"] = float(source["actor_state_dict"]["distribution.std_param"].mean())
 
 
 def interface_check(world, obs, motion):
     assert motion.robot.body_names[0] == "pelvis" and motion.robot.joint_names == joints
     assert motion.clips == manifest["train_count"] == 16
-    assert abs(float(motion.motion.fps.item()) * world.step_dt - 1.) < 1e-6
+    assert abs(float(motion.motion.fps.item()) * world.step_dt - 1.0) < 1e-6
     assert world.action_manager.total_action_dim == 29
     assert obs["policy"].shape == (opt.num_envs, 157) and obs["critic"].shape == (opt.num_envs, 295)
     torch.testing.assert_close(obs["policy"][:, :58], motion.command, rtol=0, atol=0)
@@ -195,8 +245,15 @@ def interface_check(world, obs, motion):
     torch.testing.assert_close(obs["critic"][:, -6:], local_track(world))
     active = world.event_manager.active_terms
     assert set(event_order) == {term for phase in ("startup", "interval") for term in active.get(phase, [])}
-    report.update(observations=157, critic=295, actions=29, clips=motion.clips, events=list(event_order),
-                  initial_frames=motion.time_steps[:32].tolist(), self_collision=True)
+    report.update(
+        observations=157,
+        critic=295,
+        actions=29,
+        clips=motion.clips,
+        events=list(event_order),
+        initial_frames=motion.time_steps[:32].tolist(),
+        self_collision=True,
+    )
     if opt.device == "cpu":
         # Exercise the final frame of the last clip and one ordinary transition.
         motion.time_steps[0] = motion.clips * FRAMES - 1
@@ -205,7 +262,7 @@ def interface_check(world, obs, motion):
         with torch.inference_mode():
             _, reward, done, _ = env.step(torch.zeros(opt.num_envs, 29))
             assert done[0] and motion.ended_count.item() >= 1
-            assert motion.time_steps[0].item() % FRAMES <= FRAMES-26
+            assert motion.time_steps[0].item() % FRAMES <= FRAMES - 26
             assert torch.isfinite(reward).all()
             report["clip_terminal_checked"] = True
             env.reset()
@@ -224,7 +281,13 @@ try:
         runner = play.create_rsl_rl_runner(env, agent, log_dir=str(folder))
         warm_start(runner, env.get_observations())
         print("Initial checks", json.dumps(report), flush=True)
-        runner.learn(num_learning_iterations=opt.iterations, init_at_random_ep_len=False)
+        if opt.review:
+            from monitor import train_with_reviews
+
+            review = train_with_reviews(runner, root, out, opt.iterations)
+            report.update(stop_reason=review["stop"], best=review["best"])
+        else:
+            runner.learn(num_learning_iterations=opt.iterations, init_at_random_ep_len=False)
         checkpoint = max(folder.glob("model_*.pt"), key=lambda x: int(x.stem.split("_")[-1]))
         runner.load(str(checkpoint), map_location=opt.device)
         inference = runner.get_inference_policy(device=opt.device)
@@ -238,12 +301,36 @@ try:
             obs, reward, done, _ = env.step(action)
             for tensor in (action, obs["policy"], obs["critic"], reward):
                 assert torch.isfinite(tensor).all()
-        report.update(passed=True, checkpoint=checkpoint.name, reload_and_step=True,
-                      jit_checked=True, samples_per_clip=motion.sample_counts.tolist(),
-                      clip_end_count=int(motion.ended_count.item()))
-        print(json.dumps(report),flush=True)
+        report["updated_track_weight_norm"] = float(
+            runner.alg.actor.state_dict()["mlp.0.weight"][:, 151:].norm()
+        )
+        assert report["updated_track_weight_norm"] > 0
+        if opt.device == "cpu" and opt.num_envs >= 16 and opt.iterations >= 12:
+            assert int(motion.sample_counts.min()) > 0
+        report.update(
+            checkpoint=checkpoint.name,
+            reload_and_step=True,
+            jit_checked=True,
+            samples_per_clip=motion.sample_counts.tolist(),
+            clip_end_count=int(motion.ended_count.item()),
+        )
+        if opt.device == "cpu":
+            import onnx
+            from onnx.reference import ReferenceEvaluator
+
+            onnx_model = onnx.load(str(folder / "exported/policy.onnx"))
+            onnx.checker.check_model(onnx_model)
+            evaluator = ReferenceEvaluator(onnx_model)
+            one = env.get_observations()["policy"][:1].cpu()
+            with torch.inference_mode():
+                expected = jit(one).numpy()
+            actual = evaluator.run(None, {onnx_model.graph.input[0].name: one.numpy()})[0]
+            np.testing.assert_allclose(actual, expected, atol=1.0e-4, rtol=1.0e-4)
+            report["max_abs_onnx"] = float(np.max(np.abs(actual - expected)))
+        report["passed"] = True
+        print(json.dumps(report), flush=True)
 except Exception as exc:
     report["error"] = str(exc)
     raise
 finally:
-    (out / "report.json").write_text(json.dumps(report, indent=2)+"\n")
+    (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
