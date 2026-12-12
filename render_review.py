@@ -14,7 +14,7 @@ from PIL import Image, ImageDraw, ImageFont
 CLIPS = {
     "original": ("原始步行", 127, 2.45),
     "test_02": ("侧移与俯身", 106, 2.95),
-    "holdout_01": ("快速换向", 49, 3.35),
+    "holdout_01": ("快速换向", 53, 3.1),
     "holdout_05": ("斜向步行", 123, 2.68),
     "dev_00": ("后退步行", 126, 2.82),
 }
@@ -48,6 +48,7 @@ def configure(root):
     m.vis.global_.offwidth = W
     m.vis.global_.offheight = H
     m.vis.global_.fovy = 42
+    m.vis.rgba.haze[:3] = [0.77, 0.83, 0.88]
     m.mat_reflectance[:] = 0
     m.vis.headlight.ambient[:] = [0.43, 0.44, 0.48]
     m.vis.headlight.diffuse[:] = [0.50, 0.49, 0.46]
@@ -62,9 +63,9 @@ def configure(root):
             rgb[:] = [205, 219, 232]
         elif m.tex_type[i] == int(mj.mjtTexture.mjTEXTURE_2D):
             gray = rgb[:, 0].copy()
-            rgb[:] = [189, 204, 217]
-            rgb[gray > 39] = [201, 215, 227]
-            rgb[gray > 105] = [151, 171, 187]
+            rgb[:] = [136, 151, 166]
+            rgb[gray > 39] = [145, 160, 176]
+            rgb[gray > 105] = [117, 132, 147]
     return m
 
 
@@ -89,6 +90,47 @@ def prepare(folder, name):
     centers = np.array(centers)
     centers = np.array([centers[max(0, j - 5) : j + 6].mean(0) for j in range(len(centers))])
     return records, path, maps, centers, scale
+
+
+def safe_view(m, d, paths, centers, azimuth, elevation, min_distance):
+    # Use the same horizontal framing for every live panel at each frame.
+    # Project the corners of all visual mesh bounds before rendering.
+    a, b = np.deg2rad([azimuth, elevation])
+    forward = np.array([np.cos(a) * np.cos(b), np.sin(a) * np.cos(b), np.sin(b)])
+    right = np.array([np.sin(a), -np.cos(a), 0])
+    up = np.cross(right, forward)
+    axes = np.array([right, up, forward]).T
+    idx = np.where(m.geom_group == 1)[0]
+    box = m.geom_aabb[idx]
+    signs = np.array(np.meshgrid(*[[-1.0, 1.0]] * 3)).reshape(3, -1).T
+    points = box[:, None, :3] + box[:, None, 3:] * signs
+    frames = []
+    shifts = []
+    for j, c in enumerate(centers):
+        pts = []
+        for path in paths:
+            if j >= len(path):
+                continue
+            d.qpos[:] = path[j]
+            mj.mj_fwdPosition(m, d)
+            pts.append(
+                (
+                    points @ d.geom_xmat[idx].reshape(-1, 3, 3).transpose(0, 2, 1) + d.geom_xpos[idx, None, :]
+                ).reshape(-1, 3)
+            )
+        xyz = (np.vstack(pts) - np.r_[c, 0.64]) @ axes
+        shifts.append((xyz[:, 0].min() + xyz[:, 0].max()) / 2)
+        frames.append(xyz)
+    shifts = np.convolve(np.pad(shifts, 6, mode="edge"), np.ones(13) / 13, "valid")
+    centers += shifts[:, None] * right[None, :2]
+    extent = np.tan(np.deg2rad(21)) * np.array([W / H * 0.96, 0.94])
+    needed = []
+    for shift, xyz in zip(shifts, frames):
+        xyz[:, 0] -= shift
+        needed.append(max(min_distance, float(np.max(abs(xyz[:, :2]) / extent - xyz[:, 2:]))))
+    padded = np.pad(needed, 10, mode="edge")
+    upper = [max(padded[j : j + 21]) for j in range(len(needed))]
+    return np.convolve(np.pad(upper, 10, mode="edge"), np.ones(21) / 21, "valid")
 
 
 def panel(d, x, j, k, coords, scale, record, done, limit, final):
@@ -164,6 +206,8 @@ def main():
             start = time.monotonic()
             title, cam.azimuth, cam.distance = CLIPS[name]
             records, path, coords, centers, scale = prepare(source, name)
+            distances = safe_view(m, d, path, centers, cam.azimuth, cam.elevation, cam.distance)
+            print(name, "camera", distances.min(), distances.max(), flush=True)
             for k, record in enumerate(records):
                 record["pass"] = meta[str(STEPS[k])]["results"][name]["pass"]
             proc = None
@@ -223,6 +267,7 @@ def main():
                     stopped = j >= end and end < 201
                     panel(draw, x, j, k, coords, scale, records[k - 1] if k else None, stopped, end, j == 201)
                     if k not in cache or q != cache[k][0]:
+                        cam.distance = distances[q]
                         cam.lookat[:] = np.r_[centers[q], 0.64]
                         d.qpos[:] = poses[q]
                         d.qvel[:] = 0
