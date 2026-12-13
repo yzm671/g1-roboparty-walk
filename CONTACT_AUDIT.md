@@ -17,6 +17,7 @@ python -B train.py "$ROOT" "$OUT/nw/data" \
   --source "$PAIR/A/ppo/model_1550.pt" --teacher "$PAIR/A/reviews/1550/policy.pt" \
   --device cpu --num-envs 6 --v5 --resume-after 1550
 python -B audit_contact_limits.py "$ROOT" "$OUT/mj/data" "$OUT/nw/data" "$OUT/limits"
+python -B audit_contact_dynamics.py "$ROOT" "$PAIR" "$OUT/mj/data" "$OUT/limits" "$OUT/closed"
 python -B contact_metrics.py "$OUT"
 python -B -m unittest test_contact_metrics
 ```
@@ -35,5 +36,7 @@ The replay branch in `train.py` exits before construction of the PPO runner. The
 ## Files
 
 For earlier Newton traces without a constraint dump, append `--builder-defaults` to the limit audit command to estimate the response using Newton 1.6.1 defaults and the XML model's inverse weight. This mode explicitly records `builder_defaults_xml_inertia` in the output. It is a sensitivity test and cannot confirm the effective gains of an already completed training job.
+
+The optional paired closed-loop audit creates two disposable XML copies under `closed`, resolves the mesh directory and checks that the control reproduces each archived result exactly. The second copy changes only the four ankle limit response pairs from the fixed-state study. The policies, time steps and references stay frozen. Keep these results separate from acceptance scores.
 
 `results/metrics.json` holds each case and its matched-contact counts where available. `results/stances.csv` and `results/dense_stances.csv` use inclusive 1-based indices at 50 and 500 Hz, respectively. `results/foot_frames.csv` contains per-foot samples at 50 Hz. Force is in newtons, speed in m/s, path in cm, and heel is the summed normal force of both rear spheres. An empty native field means the trial had ended. The initial capture can be analyzed alone. For the complete review check for all six cases with `high`, `native` and `matched` present.
