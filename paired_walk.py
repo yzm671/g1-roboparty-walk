@@ -90,7 +90,15 @@ def check_stage(dest, assets, files, device, stage, *, v5=False, profile=PLAN):
     assert report["actions"] == 29 and report.get("v5", False) == v5
     assert (report["observations"], report["critic"]) == ((171, 309) if v5 else (167, 305))
     if v5:
-        if start == 1500:
+        if start == 1550:
+            assert report["v6b_arm"] == arm and not report["v6_arm"]
+            assert report["native_restore_checked"] and not report["zero_padded_policy_value_adam"]
+            assert report["teacher_sha256"] == profile["teacher_sha256"]
+            assert report["entry"]["qualified_total"] > 0 and report["entry"]["invalid"] == 0
+            assert report["entry_applied"] == (arm == "B")
+            if device == "cpu":
+                assert report["entry_reset_checked"]
+        elif start == 1500:
             assert report["v6_arm"] == arm and not report["zero_padded_policy_value_adam"]
             assert report["native_restore_checked"] and report["teacher_sha256"] == profile["teacher_sha256"]
             assert report["ramp_samples"] > 0 and report["ramp_total"] > 0

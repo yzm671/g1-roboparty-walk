@@ -23,6 +23,11 @@ class ClipCommand(MotionCommand):
             device=self.device,
         )
         self.stance = StanceDistance(self.num_envs, self.device)
+        self.entry = None
+        if env.cfg.rewards.foot_slide.params["mode"] in ("entry_A", "entry_B"):
+            from touchdown import EntryStats
+
+            self.entry = EntryStats(self.num_envs, self.device, self.robot.joint_names)
         self.ramp_stats = torch.zeros(2, device=self.device)
         self.v5_stats = torch.zeros(3, device=self.device, dtype=torch.long)
         self.load_stats = torch.zeros(4, device=self.device, dtype=torch.long)
@@ -38,6 +43,8 @@ class ClipCommand(MotionCommand):
     def _adaptive_sampling(self, env_ids):
         # Stratify the initial reset, then replay the original gait in an extra 5% of draws.
         self.stance.reset(env_ids)
+        if self.entry is not None:
+            self.entry.reset(env_ids)
         n = len(env_ids)
         clips = torch.randint(self.clips, (n,), device=self.device)
         if self.first_batch and n == self.num_envs:
@@ -192,6 +199,8 @@ def foot_slide(env, mode):
     """Compare both costs on the same 50 Hz post-physics states."""
     m, near, vel, load, _ = sole_measurement(env)
     total, speed = loaded_velocity(load, vel[..., :2])
+    if m.entry is not None:
+        extra = m.entry.step(m.stance, total, speed, m.robot.data.joint_pos.torch)
     distance = m.stance.step(total, speed)
     m.load_stats.add_(
         torch.stack(
@@ -203,9 +212,13 @@ def foot_slide(env, mode):
             )
         )
     )
-    if mode in ("v5", "A", "B"):
+    if mode in ("v5", "A", "B", "entry_A", "entry_B"):
         cost, excess = support_cost(distance, m.stance.path)
         m.v5_stats[2].add_((excess > 0).sum())
+        if mode in ("entry_A", "entry_B"):
+            from touchdown import paired
+
+            return paired(cost, extra, mode)
         if mode in ("A", "B"):
             from v6_cost import paired_cost
 

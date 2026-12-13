@@ -1,0 +1,11 @@
+{
+  "parent_commit": "e1c21f4d83abcfb4550982506478923a61de9673",
+  "resume_after": 1550,
+  "source_sha256": "4bfda91525ca291620a036473bd901e820ab082e422d6e240832188706d990e5",
+  "teacher_sha256": "bea02ac5df04c732ed402b4f4b98831030157a62f016a3fb727aab064959d5af",
+  "train_sha256": "1bd662f38f03c36d23fdf3084c6213b34d458bf1d30e0c518898e7ca9573f3c0",
+  "seed": 43,
+  "turn_dev": ["train_extra_10","train_extra_14","train_extra_15"],
+  "cpu": [["smoke_A","A",80,6,4],["smoke_B","B",80,6,4]],
+  "gpu": [["gpu_smoke","B",128,16,0],["target_scale_probe","B",4096,12,0],["A","A",4096,50,25],["B","B",4096,50,25]]
+}

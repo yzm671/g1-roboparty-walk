@@ -78,7 +78,7 @@ class StopTraining(Exception):
     pass
 
 
-def train_with_reviews(runner, root, out, iterations, *, turn_dev=None, v5=False):
+def train_with_reviews(runner, root, out, iterations, *, turn_dev=None, v5=False, entry_stats=None, guard_arm=None):
     from evaluate import evaluate, write
 
     version = "v5" if v5 else "preview"
@@ -122,8 +122,15 @@ def train_with_reviews(runner, root, out, iterations, *, turn_dev=None, v5=False
             entry["turns"] = turn["summary"]
             if v5:
                 include_turns(entry, turn)
+        pause = None
+        if entry_stats is not None:
+            entry["entry"] = entry_stats.summary()
+        if guard_arm:
+            from v6b_guard import reason as check_entry
+
+            pause = check_entry(entry, rows, guard_arm, out)
         history.append(entry)
-        reason = decision(history)
+        reason = pause or decision(history)
         best = max(
             history,
             key=lambda record: (
@@ -139,6 +146,8 @@ def train_with_reviews(runner, root, out, iterations, *, turn_dev=None, v5=False
         )
         write(reviews / "state.tmp", state)
         (reviews / "state.tmp").replace(reviews / "state.json")
+        if pause:
+            write(out.parent / "paused.json", dict(stage=out.name,iteration=it,reason=pause))
         print("Development review", json.dumps(entry), "stop", state["stop"], flush=True)
         if reason:
             raise StopTraining(reason)

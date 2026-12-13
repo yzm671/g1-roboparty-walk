@@ -61,8 +61,8 @@ def verified(dest, assets, files, device, stage):
     return result
 
 
-def verify_pair_reports(a, b):
-    assert a["v6_arm"] == "A" and b["v6_arm"] == "B"
+def verify_pair_reports(a, b, arm_key="v6_arm"):
+    assert a[arm_key] == "A" and b[arm_key] == "B"
     for key in (
         "device",
         "environments",

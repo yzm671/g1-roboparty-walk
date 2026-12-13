@@ -29,6 +29,7 @@ cli.add_argument(
 )
 cli.add_argument("--v5", action="store_true")
 cli.add_argument("--v6-arm", choices=["A", "B"], help="Resume native V5 weights with paired stance costs")
+cli.add_argument("--v6b-arm", choices=["A", "B"], help="Resume A1550 to test the first two loaded intervals")
 cli.add_argument("--review", action="store_true")
 cli.add_argument("--bank", type=Path, help="Independent motion bank with its own manifest")
 cli.add_argument("--turn-dev", type=Path, help="Frozen development references for the paired turn experiment")
@@ -207,13 +208,20 @@ event_order = (
 )
 
 assert sha(asset_path) == manifest["urdf_sha256"]
-assert not opt.v6_arm or opt.v5
+assert not (opt.v6_arm and opt.v6b_arm)
+native = opt.v6b_arm or opt.v6_arm
+assert not native or opt.v5
+if opt.v6b_arm:
+    assert not opt.contact_replay
+    profile = json.loads(Path(__file__).with_name("v6b.json").read_text())
+    assert sha(opt.source) == profile["source_sha256"] and sha(opt.teacher) == profile["teacher_sha256"]
+    assert sha(motion_file) == profile["train_sha256"] and opt.seed == profile["seed"]
 assert opt.contact_replay or not opt.v5 or (
-    opt.resume_after == (1500 if opt.v6_arm else 1300)
+    opt.resume_after == (1550 if opt.v6b_arm else 1500 if opt.v6_arm else 1300)
     and opt.slip == "pressure"
     and (not opt.review or opt.turn_dev)
 )
-configure(cfg, opt.slip, v5=opt.v5, v6_arm=opt.v6_arm)
+configure(cfg, opt.slip, v5=opt.v5, v6_arm=("entry_" + opt.v6b_arm if opt.v6b_arm else opt.v6_arm))
 cfg.observations.policy.enable_corruption = True
 if opt.contact_replay:
     assert opt.v5 and opt.device == "cpu" and not opt.v6_arm and not opt.review
@@ -230,6 +238,7 @@ args.task = task
 report = dict(
     v5=opt.v5,
     v6_arm=opt.v6_arm,
+    v6b_arm=opt.v6b_arm,
     teacher_sha256=sha(opt.teacher),
     slip_mode=opt.slip,
     seed=opt.seed,
@@ -247,13 +256,13 @@ def warm_start(runner, obs):
     source = torch.load(opt.source, map_location="cpu", weights_only=True)
     expected_iteration = opt.resume_after if opt.resume_after is not None else 1000
     assert source["iter"] == expected_iteration
-    dims = (171, 309) if opt.v6_arm else (167, 305)
+    dims = (171, 309) if native else (167, 305)
     for name, old_dim in zip(("actor", "critic"), dims, strict=True):
         weights = source[name + "_state_dict"]
         assert weights["mlp.0.weight"].shape[1] == old_dim
         if opt.resume_after is None:
             getattr(runner.alg, name).load_state_dict(weights, strict=True)
-    if opt.v5 and not opt.v6_arm:
+    if opt.v5 and not native:
         from v5 import widen_from_1300
 
         widen_from_1300(source)
@@ -275,8 +284,8 @@ def warm_start(runner, obs):
         assert runner.alg.learning_rate == saved["param_groups"][0]["lr"]
         steps = {int(x["step"]) for x in restored["state"].values()}
         assert len(steps) == 1 and min(steps) > 0
-        if opt.v6_arm:
-            assert steps == {30020} and len(restored["state"]) == 17
+        if native:
+            assert steps == {31020 if opt.v6b_arm else 30020} and len(restored["state"]) == 17
             for name in ("actor", "critic"):
                 params = getattr(runner.alg, name).state_dict()
                 saved_model = source[name + "_state_dict"]
@@ -348,6 +357,9 @@ def interface_check(world, obs, motion):
             _, reward, done, _ = env.step(torch.zeros(opt.num_envs, 29))
             assert done[0] and motion.ended_count.item() >= 1
             assert not motion.stance.count[0].any() and not motion.stance.path[0].any()
+            if opt.v6b_arm:
+                assert not motion.entry.prev[0].any() and not motion.entry.pending[0].any()
+                report["entry_reset_checked"] = True
             report["stance_reset_checked"] = True
             assert motion.time_steps[0].item() % FRAMES <= FRAMES - 26
             assert torch.isfinite(reward).all()
@@ -397,7 +409,11 @@ try:
         if opt.review:
             from monitor import train_with_reviews
 
-            review = train_with_reviews(runner, root, out, opt.iterations, turn_dev=opt.turn_dev, v5=opt.v5)
+            review = train_with_reviews(
+                runner, root, out, opt.iterations, turn_dev=opt.turn_dev, v5=opt.v5,
+                entry_stats=motion.entry,
+                guard_arm=opt.v6b_arm if opt.device.startswith("cuda") else None,
+            )
             report.update(stop_reason=review["stop"], best=review["best"])
         else:
             runner.learn(num_learning_iterations=opt.iterations, init_at_random_ep_len=False)
@@ -484,6 +500,12 @@ try:
             samples, total = motion.ramp_stats.tolist()
             assert samples > 0 and 0 < total <= 0.01001 * samples
             report.update(ramp_samples=int(samples), ramp_total=total, ramp_applied=opt.v6_arm == "B")
+        if opt.v6b_arm:
+            entry = motion.entry.summary()
+            assert entry["invalid"] == 0 and 0 < entry["qualified_total"] <= entry["total"] + 1e-4
+            assert 0 < entry["total"] <= entry["charged_intervals"] <= 2 * entry["starts"]
+            assert entry["qualified"] == stances and entry["loaded"] == loads
+            report.update(entry=entry, entry_applied=opt.v6b_arm == "B")
         report["passed"] = True
         print(json.dumps(report), flush=True)
 except Exception as exc:
