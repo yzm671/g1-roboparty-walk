@@ -22,6 +22,8 @@ cli.add_argument("--seed", type=int, default=43)
 cli.add_argument("--device", choices=["cpu", "cuda:0"], default="cpu")
 cli.add_argument("--slip", choices=["geometry", "pressure"], default="pressure")
 cli.add_argument("--sensor-layout", action="store_true")
+cli.add_argument("--contact-replay", type=Path, help="Frozen V6-A run for CPU-only contact diagnosis")
+cli.add_argument("--mj-states", type=Path, help="Verified output of audit_contact_mj.py")
 cli.add_argument(
     "--resume-after", type=int, help="Restore optimizer and continue after this completed iteration"
 )
@@ -206,13 +208,19 @@ event_order = (
 
 assert sha(asset_path) == manifest["urdf_sha256"]
 assert not opt.v6_arm or opt.v5
-assert not opt.v5 or (
+assert opt.contact_replay or not opt.v5 or (
     opt.resume_after == (1500 if opt.v6_arm else 1300)
     and opt.slip == "pressure"
     and (not opt.review or opt.turn_dev)
 )
 configure(cfg, opt.slip, v5=opt.v5, v6_arm=opt.v6_arm)
 cfg.observations.policy.enable_corruption = True
+if opt.contact_replay:
+    assert opt.v5 and opt.device == "cpu" and not opt.v6_arm and not opt.review
+    assert opt.num_envs == 6 and opt.mj_states and opt.resume_after == 1550
+    from audit_contact_newton import prepare_replay
+
+    prepare_replay(cfg, opt, root, out, event_order)
 
 import gymnasium as gym
 
@@ -356,6 +364,13 @@ try:
         world = env.unwrapped
         motion = world.command_manager.get_term("motion")
         report["sole_sensor_names"] = verify_soles(world, motion)
+        if opt.contact_replay:
+            from audit_contact_newton import run_replay
+
+            run_replay(world, motion, opt, out, report)
+            report["passed"] = True
+            print("Contact replay complete", flush=True)
+            raise SystemExit(0)
         interface_check(world, env.get_observations(), motion)
         if opt.sensor_layout:
             assert opt.device == "cpu"

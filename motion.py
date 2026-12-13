@@ -167,8 +167,8 @@ def track_reward(env):
     )
 
 
-def foot_slide(env, mode):
-    """Compare both costs on the same 50 Hz post-physics states."""
+def sole_measurement(env):
+    """The same eight sensor rows and sphere-bottom velocities for training and replay."""
     m = env.command_manager.get_term("motion")
     data = m.robot.data
     pos = data.body_link_pos_w.torch[:, m.feet, None, :]
@@ -185,6 +185,12 @@ def foot_slide(env, mode):
     # Collision-only sphere rows, one counterpart (the flat floor).
     assert normal.shape == (m.num_envs, 8, 1, 3)
     load = normal[:, :, 0, 2].abs().reshape(m.num_envs, 2, 4)
+    return m, near, vel, load, points
+
+
+def foot_slide(env, mode):
+    """Compare both costs on the same 50 Hz post-physics states."""
+    m, near, vel, load, _ = sole_measurement(env)
     total, speed = loaded_velocity(load, vel[..., :2])
     distance = m.stance.step(total, speed)
     m.load_stats.add_(
