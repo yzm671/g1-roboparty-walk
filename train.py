@@ -26,6 +26,8 @@ cli.add_argument(
     "--resume-after", type=int, help="Restore optimizer and continue after this completed iteration"
 )
 cli.add_argument("--review", action="store_true")
+cli.add_argument("--bank", type=Path, help="Independent motion bank with its own manifest")
+cli.add_argument("--turn-dev", type=Path, help="Frozen development references for the paired turn experiment")
 cli.add_argument("--interval", type=int, default=250)
 opt = cli.parse_args()
 assert opt.interval >= 1
@@ -33,7 +35,7 @@ assert opt.iterations > 0 and opt.num_envs >= 4
 root, out = opt.root.resolve(), opt.out.resolve()
 out.mkdir(parents=True, exist_ok=False)
 sha = lambda file: hashlib.sha256(file.read_bytes()).hexdigest()
-bank = root / "data/g1_multi_v2"
+bank = opt.bank.resolve() if opt.bank else root / "data/g1_multi_v2"
 manifest = json.loads((bank / "manifest.json").read_text())
 assert sha(Path(__file__).with_name("scenes.json")) == manifest["plan_sha256"]
 motion_file = bank / "train.npz"
@@ -341,7 +343,7 @@ try:
         if opt.review:
             from monitor import train_with_reviews
 
-            review = train_with_reviews(runner, root, out, opt.iterations)
+            review = train_with_reviews(runner, root, out, opt.iterations, turn_dev=opt.turn_dev)
             report.update(stop_reason=review["stop"], best=review["best"])
         else:
             runner.learn(num_learning_iterations=opt.iterations, init_at_random_ep_len=False)

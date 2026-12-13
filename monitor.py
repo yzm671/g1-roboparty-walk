@@ -64,7 +64,7 @@ class StopTraining(Exception):
     pass
 
 
-def train_with_reviews(runner, root, out, iterations):
+def train_with_reviews(runner, root, out, iterations, *, turn_dev=None):
     from evaluate import evaluate, write
 
     start = runner.current_learning_iteration
@@ -99,6 +99,12 @@ def train_with_reviews(runner, root, out, iterations):
             mean_reward_100=statistics.fmean(reward) if reward else None,
             **summarize(rows),
         )
+        if turn_dev is not None:
+            from turn_review import review_turns
+
+            turn = review_turns(root, directory / "policy.pt", turn_dev)
+            write(directory / "turns.json", turn)
+            entry["turns"] = turn["summary"]
         history.append(entry)
         reason = decision(history)
         best = max(
