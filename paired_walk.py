@@ -40,8 +40,9 @@ def inputs(root, parent, assets):
     return source, teacher, banks
 
 
-def command(root, dest, assets, files, device, stage):
+def command(root, dest, assets, files, device, stage, *, profile=PLAN):
     name, arm, envs, updates, interval = stage
+    start = profile["resume_after"]
     source, teacher, banks = files
     args = [
         sys.executable,
@@ -56,7 +57,7 @@ def command(root, dest, assets, files, device, stage):
         "--bank",
         banks[arm],
         "--seed",
-        PLAN["seed"],
+        profile["seed"],
         "--slip",
         "pressure",
         "--num-envs",
@@ -66,29 +67,36 @@ def command(root, dest, assets, files, device, stage):
         "--device",
         device,
         "--resume-after",
-        START,
+        start,
     ]
     if interval:
         args.extend(["--review", "--interval", interval, "--turn-dev", assets / "turn_dev.json"])
     return list(map(str, args))
 
 
-def check_stage(dest, assets, files, device, stage, *, v5=False):
+def check_stage(dest, assets, files, device, stage, *, v5=False, profile=PLAN):
     name, arm, envs, updates, interval = stage
+    start = profile["resume_after"]
     report = read(dest / name / "report.json")
     manifest = read(files[2][arm] / "manifest.json")
     assert report["passed"] and report["device"] == device and report["environments"] == envs
     assert (
         report["motion_sha256"] == manifest["train_sha256"]
-        and report["source_sha256"] == PLAN["source_sha256"]
+        and report["source_sha256"] == profile["source_sha256"]
     )
     assert report["clips"] == manifest["train_count"] == len(report["samples_per_clip"])
     assert min(report["samples_per_clip"]) > 0 and report["clip_end_count"] > 1
-    assert report["seed"] == PLAN["seed"] and report["slip_mode"] == "pressure"
+    assert report["seed"] == profile["seed"] and report["slip_mode"] == "pressure"
     assert report["actions"] == 29 and report.get("v5", False) == v5
     assert (report["observations"], report["critic"]) == ((171, 309) if v5 else (167, 305))
     if v5:
-        assert report["zero_padded_policy_value_adam"]
+        if start == 1500:
+            assert report["v6_arm"] == arm and not report["zero_padded_policy_value_adam"]
+            assert report["native_restore_checked"] and report["teacher_sha256"] == profile["teacher_sha256"]
+            assert report["ramp_samples"] > 0 and report["ramp_total"] > 0
+            assert (report["ramp_applied"] is True) == (arm == "B")
+        else:
+            assert report["zero_padded_policy_value_adam"]
         assert report["learned_preview_norm"] > 0 and report["preview_action_delta"] > 1e-7
         assert (
             min(report[k] for k in ("turn_weight_samples", "finish_weight_samples", "excess_slip_samples"))
@@ -102,12 +110,12 @@ def check_stage(dest, assets, files, device, stage, *, v5=False):
     assert report["self_collision"] and len(report["events"]) == 9 and report["qualified_stances"] > 0
     assert report["invalid_force_samples"] == 0 and report["warm_start_max_action_error"] < 0.002
     assert report["optimizer_restore_checked"] and report["optimizer_states"] == 17
-    assert report["first_iteration"] == START + 1 and report["updates_completed"] == updates
+    assert report["first_iteration"] == start + 1 and report["updates_completed"] == updates
     assert (
-        report["optimizer_steps_before"] == (START + 1) * 20
-        and report["optimizer_steps_after"] == (START + 1 + updates) * 20
+        report["optimizer_steps_before"] == (start + 1) * 20
+        and report["optimizer_steps_after"] == (start + 1 + updates) * 20
     )
-    assert report["last_checkpoint"] == f"model_{START + updates}.pt"
+    assert report["last_checkpoint"] == f"model_{start + updates}.pt"
     assert report["jit_checked"] and report["reload_and_step"] and report["updated_track_weight_norm"] > 0
     if device == "cpu":
         assert report["max_abs_onnx"] < 0.0001 and report["stance_reset_checked"]
@@ -116,7 +124,7 @@ def check_stage(dest, assets, files, device, stage, *, v5=False):
         reviews = dest / name / "reviews"
         state = read(reviews / "state.json")
         expected = [
-            i for i in range(START + 1, START + updates + 1) if i % interval == 0 or i == START + updates
+            i for i in range(start + 1, start + updates + 1) if i % interval == 0 or i == start + updates
         ]
         assert [r["iteration"] for r in state["history"]] == expected and state["stop"]
         for i in expected:
@@ -126,7 +134,7 @@ def check_stage(dest, assets, files, device, stage, *, v5=False):
             assert (
                 turns["policy_sha256"] == read(r / "results.json")["policy_sha256"] == digest(r / "policy.pt")
             )
-            assert list(turns["results"]) == PLAN["turn_dev"]
+            assert list(turns["results"]) == profile["turn_dev"]
     return report
 
 

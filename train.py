@@ -26,6 +26,7 @@ cli.add_argument(
     "--resume-after", type=int, help="Restore optimizer and continue after this completed iteration"
 )
 cli.add_argument("--v5", action="store_true")
+cli.add_argument("--v6-arm", choices=["A", "B"], help="Resume native V5 weights with paired stance costs")
 cli.add_argument("--review", action="store_true")
 cli.add_argument("--bank", type=Path, help="Independent motion bank with its own manifest")
 cli.add_argument("--turn-dev", type=Path, help="Frozen development references for the paired turn experiment")
@@ -204,10 +205,13 @@ event_order = (
 )
 
 assert sha(asset_path) == manifest["urdf_sha256"]
+assert not opt.v6_arm or opt.v5
 assert not opt.v5 or (
-    opt.resume_after == 1300 and opt.slip == "pressure" and (not opt.review or opt.turn_dev)
+    opt.resume_after == (1500 if opt.v6_arm else 1300)
+    and opt.slip == "pressure"
+    and (not opt.review or opt.turn_dev)
 )
-configure(cfg, opt.slip, v5=opt.v5)
+configure(cfg, opt.slip, v5=opt.v5, v6_arm=opt.v6_arm)
 cfg.observations.policy.enable_corruption = True
 
 import gymnasium as gym
@@ -217,6 +221,8 @@ gym.register(id=task, entry_point="isaaclab.envs:ManagerBasedRLEnv", disable_env
 args.task = task
 report = dict(
     v5=opt.v5,
+    v6_arm=opt.v6_arm,
+    teacher_sha256=sha(opt.teacher),
     slip_mode=opt.slip,
     seed=opt.seed,
     device=opt.device,
@@ -233,12 +239,13 @@ def warm_start(runner, obs):
     source = torch.load(opt.source, map_location="cpu", weights_only=True)
     expected_iteration = opt.resume_after if opt.resume_after is not None else 1000
     assert source["iter"] == expected_iteration
-    for name, old_dim in (("actor", 167), ("critic", 305)):
+    dims = (171, 309) if opt.v6_arm else (167, 305)
+    for name, old_dim in zip(("actor", "critic"), dims, strict=True):
         weights = source[name + "_state_dict"]
         assert weights["mlp.0.weight"].shape[1] == old_dim
         if opt.resume_after is None:
             getattr(runner.alg, name).load_state_dict(weights, strict=True)
-    if opt.v5:
+    if opt.v5 and not opt.v6_arm:
         from v5 import widen_from_1300
 
         widen_from_1300(source)
@@ -260,6 +267,15 @@ def warm_start(runner, obs):
         assert runner.alg.learning_rate == saved["param_groups"][0]["lr"]
         steps = {int(x["step"]) for x in restored["state"].values()}
         assert len(steps) == 1 and min(steps) > 0
+        if opt.v6_arm:
+            assert steps == {30020} and len(restored["state"]) == 17
+            for name in ("actor", "critic"):
+                params = getattr(runner.alg, name).state_dict()
+                saved_model = source[name + "_state_dict"]
+                assert params.keys() == saved_model.keys()
+                for key, value in params.items():
+                    torch.testing.assert_close(value.detach().cpu(), saved_model[key], rtol=0, atol=0)
+            report.update(native_restore_checked=True, zero_padded_policy_value_adam=False)
         report.update(
             first_iteration=runner.current_learning_iteration,
             resume_learning_rate=runner.alg.learning_rate,
@@ -270,7 +286,7 @@ def warm_start(runner, obs):
     with torch.inference_mode():
         actor = runner.alg.get_policy()
         teacher = torch.jit.load(str(opt.teacher), map_location=opt.device).eval()
-        expected = teacher(obs["policy"][:, :167]).cpu()
+        expected = teacher(obs["policy"][:, : dims[0]]).cpu()
         actual = actor(obs).cpu()
         torch.testing.assert_close(actual, expected, rtol=2e-4, atol=2e-4)
         report["warm_start_max_action_error"] = float((actual - expected).abs().max())
@@ -449,6 +465,10 @@ try:
             turns, ends, excess = motion.v5_stats.tolist()
             report.update(turn_weight_samples=turns, finish_weight_samples=ends, excess_slip_samples=excess)
             assert min(turns, ends, excess) > 0
+        if opt.v6_arm:
+            samples, total = motion.ramp_stats.tolist()
+            assert samples > 0 and 0 < total <= 0.01001 * samples
+            report.update(ramp_samples=int(samples), ramp_total=total, ramp_applied=opt.v6_arm == "B")
         report["passed"] = True
         print(json.dumps(report), flush=True)
 except Exception as exc:

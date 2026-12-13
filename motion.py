@@ -23,6 +23,7 @@ class ClipCommand(MotionCommand):
             device=self.device,
         )
         self.stance = StanceDistance(self.num_envs, self.device)
+        self.ramp_stats = torch.zeros(2, device=self.device)
         self.v5_stats = torch.zeros(3, device=self.device, dtype=torch.long)
         self.load_stats = torch.zeros(4, device=self.device, dtype=torch.long)
         self.sample_counts = torch.zeros(self.clips, device=self.device, dtype=torch.long)
@@ -196,9 +197,14 @@ def foot_slide(env, mode):
             )
         )
     )
-    if mode == "v5":
+    if mode in ("v5", "A", "B"):
         cost, excess = support_cost(distance, m.stance.path)
         m.v5_stats[2].add_((excess > 0).sum())
+        if mode in ("A", "B"):
+            from v6_cost import paired_cost
+
+            cost, extra = paired_cost(cost, distance, m.stance.path, mode)
+            m.ramp_stats.add_(torch.stack(((extra > 0).sum().float(), extra.sum())))
         return cost
     if mode == "pressure":
         # 2 mm in one 20 ms frame equals 0.1 m/s. Limit isolated impacts.
@@ -229,7 +235,7 @@ def verify_soles(env, motion):
     return [model.shape_label[int(i)].split("/")[-1] for i in indices[:8]]
 
 
-def configure(cfg, slip, v5=False):
+def configure(cfg, slip, v5=False, v6_arm=None):
     cfg.scene.contact_forces.sensor_shape_prim_expr = [
         r"/World/envs/env_[0-9]+/Robot/Geometry/.*/(left|right)_ankle_roll_link/sphere(_[123])?"
     ]
@@ -246,6 +252,6 @@ def configure(cfg, slip, v5=False):
         assert slip == "pressure"
         cfg.observations.policy.turn_preview = ObservationTermCfg(func=turn_preview)
         cfg.observations.critic.turn_preview = ObservationTermCfg(func=turn_preview)
-        slip = "v5"
+        slip = v6_arm or "v5"
     cfg.rewards.pelvis_trajectory = RewardTermCfg(func=tracking_v5 if v5 else track_reward, weight=1.0)
     cfg.rewards.foot_slide = RewardTermCfg(func=foot_slide, weight=-0.15, params={"mode": slip})

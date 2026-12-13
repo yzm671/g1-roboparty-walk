@@ -12,7 +12,6 @@ import tempfile
 
 import numpy as np
 
-from analyze_review import load
 
 HERE = Path(__file__).resolve().parent
 FIXED = {"fps", "quaternion_order", "joint_names", "body_names"}
@@ -38,6 +37,8 @@ def distinct(row, others):
 
 
 def blind(root, output, base, previous):
+    from analyze_review import load
+
     plan = read(HERE / "v4_blind.json")
     occupied = base["scenes"] + previous["clips"]
     for name, src, start in plan:
@@ -76,6 +77,8 @@ def blind(root, output, base, previous):
 
 
 def build(root, output, base, previous, plan):
+    from analyze_review import load
+
     review = root / "outputs/g1_v3_review"
     assert digest(review / "shortlist.json") == plan["shortlist_sha256"]
     extra = read(review / "shortlist.json")
