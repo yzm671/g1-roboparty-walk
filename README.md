@@ -1,3 +1,42 @@
+# G1 步行 V4 换向动作对照
+
+从 V3 续训时选中的第 1300 轮完整 PPO 权重启动两个独立实验。A 使用原 60 段训练动作，B 在相同顺序的 60 段后追加 5 段。两组都恢复 actor、critic、观测归一化、Adam 状态和自适应学习率，重新以种子 43 初始化仿真及采样。训练入口、网络、受力足滑奖励、域随机化、终止条件和 PPO 设置一致。每组执行 200 次更新，每次 4096 × 24 个环境步。抽样分布随训练库大小变化。
+
+## 数据与评测
+
+- `v4.json` 固定来源、权重哈希、5 段追加动作、3 段开发动作和算力预算。`v4_bank.py` 逐数组验证原 60 段和 5 段新增动作。新增片段在单独转换后拼接，片段末尾保留各自的速度、终止和预瞄边界。
+- 换向开发集取自 V3 曾诊断的片段。选用与训练及历史评测窗口无重叠、换向幅度超过 1 m/s 的片段。`v4_blind.json` 预先指定 9 个新的第 5 人窗口，排除原有窗口及同步场次的重叠，含 60 帧热身。按原运动学质量阈值和 0.6 m/s 最小换向幅度筛选。只在两组结束后运行盲测，既有测试和留出动作单列为回归评测。
+- 用参考前后速度单位向量之差定义换向轴，在同一轴上比较骨盆投影达到峰值的时间，记录带符号的时差，汇总绝对值。观测不足或峰值落在搜索边界则记为缺失。提前终止不补零，缺失时不对成功子集平均后判优。
+- 第 1400 轮用于观察趋势。主比较固定在两组各自第 1500 轮，读取 `reviews/1500/policy.pt`。`ppo/exported` 仍沿用原开发集选模，可能导出第 1400 轮。只有 B 保住原始步行，原开发集全部完成且达标数不低于 A 与起点，换向开发集两组均走完，B 平均终点误差和平均绝对时差均下降、平均最大足滑未增加，才记为开发集改进。单种子实验只用于判断是否值得进一步验证。
+
+## 运行
+
+先按本页下方的 V3 步骤获得既有数据、筛选清单和训练记录。`EXT_RUN` 为 V3 续训目录。指定新的 `ASSETS`、`CPU` 目录，环境变量沿用 V3。训练和评测各用项目内独立运行目录，在 Linux 下执行。
+
+```bash
+set -euo pipefail
+export CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+mkdir -p "$ASSETS" "$CPU" "$PROJECT_ROOT/outputs/g1_multi_v4"
+git rev-parse HEAD > "$CPU/commit"
+( trap 'echo $? > "$ASSETS/build.exit"' EXIT
+  python -B v4_bank.py build "$PROJECT_ROOT" "$ASSETS" )
+( trap 'echo $? > "$ASSETS/blind.exit"' EXIT
+  python -B v4_bank.py blind "$PROJECT_ROOT" "$ASSETS" )
+( trap 'echo $? > "$CPU/exit"' EXIT
+  python -B -m unittest -v test_monitor test_stance > "$CPU/tests.log" 2>&1
+  python -B paired_walk.py cpu "$PROJECT_ROOT" "$EXT_RUN" "$ASSETS" "$CPU" > "$CPU/run.log" 2>&1 )
+```
+
+两次 CPU 冒烟各使用 80 环境、6 次更新。`run_pair.sh prepare` 在原组内环境核对代码、资产和 CPU 结果、检查启动参数、采样选卡。`launch` 需在交互式 tmux 中执行，登记后按顺序运行 B 库 GPU 冒烟、B 库正式规模短测、A 和 B 的独立训练。每阶段重新载入第 1300 轮。训练结束自动执行 CPU 对照和盲测。`final/paired.json` 与 `final/regression.json` 分别保存主比较和回归结果。
+
+```bash
+bash run_pair.sh prepare "$PROJECT_ROOT" "$EXT_RUN" "$ASSETS" "$CPU"
+DEST=$(cat "$PROJECT_ROOT/outputs/g1_multi_v4/latest_run")
+bash "$DEST/code/run_pair.sh" launch "$PROJECT_ROOT" "$EXT_RUN" "$ASSETS" "$CPU" "$DEST"
+```
+
+---
+
 # G1 步行 V3 固定检查点复测
 
 本分支记录 V3 第 600、700、1300、1600 轮的仿真诊断。沿用第 1300 轮的既定选模结果。训练数据、奖励、终止逻辑和原评测清单均保持不变。下文保留原续训实验说明。
