@@ -15,7 +15,9 @@ def git(repo, *args):
     return subprocess.check_output(["git", "-C", repo, *args], text=True).strip()
 
 
-def verify(root, parent, assets, cpu, dest, checkout):
+def verify(root, parent, assets, cpu, dest, checkout, control=None):
+    v5 = control is not None
+    profile = read(HERE / "v5.json") if v5 else PLAN
     assert HERE == dest / "code"
     assert read(cpu / "exit") == read(assets / "build.exit") == read(assets / "blind.exit") == 0
     assert (cpu / "tests.log").read_text().strip().endswith("OK")
@@ -39,14 +41,41 @@ def verify(root, parent, assets, cpu, dest, checkout):
     assert not git(checkout, "status", "--porcelain")
     # Packaging code may be added after the smoke test. Verify the actual training tree byte for byte.
     for path in git(checkout, "ls-tree", "--name-only", cpu_sha).splitlines():
+        if v5 and path == "v4_preflight.py":
+            continue  # Registration only, never imported by the smoke or PPO runner.
         if path.endswith((".py", ".json")):
             assert git(checkout, "rev-parse", cpu_sha + ":" + path) == git(
                 checkout, "hash-object", HERE / path
             ), path
     checked = {}
-    for stage in PLAN["cpu"]:
-        checked[stage[0]] = check_stage(cpu, assets, files, "cpu", stage)
-    assert checked["smoke_A"]["resume_learning_rate"] == checked["smoke_B"]["resume_learning_rate"]
+    for stage in profile["cpu"]:
+        checked[stage[0]] = check_stage(cpu, assets, files, "cpu", stage, v5=v5)
+    if v5:
+        from paired_walk import check_v5_assets
+
+        check_v5_assets(assets)
+        assert profile["cpu"] == [["smoke", "B", 80, 6, 4]]
+        assert read(control / "exit_code") == read(control / "final_status") == 0
+        old = read(control / "preflight.json")
+        assert old["commit"] == profile["control_commit"] and old["profile"] == PLAN
+        for key in ("bank_b", "blind", "turn_dev"):
+            assert old[key] == profile[key]
+        assert old["baseline_turns"] == read(cpu / "baseline_turns.json")
+        assert old["baseline"] == read(cpu / "baseline.json")
+        previous = check_stage(control, assets, files, "cuda:0", PLAN["gpu"][-1])
+        for key in ("seed", "resume_learning_rate", "source_sha256", "motion_sha256", "events"):
+            assert previous[key] == checked["smoke"][key], key
+        write(
+            dest / "control.json",
+            dict(
+                commit=old["commit"],
+                folder=str(control),
+                paired_sha256=digest(control / "final/paired.json"),
+                regression_sha256=digest(control / "final/regression.json"),
+            ),
+        )
+    else:
+        assert checked["smoke_A"]["resume_learning_rate"] == checked["smoke_B"]["resume_learning_rate"]
     assert read(cpu / "baseline.json") == read(parent / "formal/reviews/1300/results.json")
     assert read(cpu / "baseline_turns.json")["manifest_sha256"] == digest(assets / "turn_dev.json")
     assert read(cpu / "baseline_turns.json")["policy_sha256"] == PLAN["teacher_sha256"]
@@ -66,7 +95,7 @@ def verify(root, parent, assets, cpu, dest, checkout):
         unitree=prior["unitree_ros_commit"],
         cpu_commit=cpu_sha,
         cpu=checked,
-        profile=PLAN,
+        profile=profile,
         baseline=read(cpu / "baseline.json"),
         baseline_turns=read(cpu / "baseline_turns.json"),
         turn_dev=digest(assets / "turn_dev.json"),
@@ -79,7 +108,7 @@ def verify(root, parent, assets, cpu, dest, checkout):
     return gate
 
 
-def pick(dest):
+def pick(dest, v5=False):
     samples = {}
     for n in range(5):
         text = subprocess.check_output(
@@ -104,10 +133,10 @@ def pick(dest):
         util = statistics.fmean(row["util"])
         print("GPU", row["index"], "min free MiB", free, "avg util %", round(util, 1), flush=True)
         if len(row["free"]) == 5 and free >= 20000 and util <= 45:
-            candidates.append((util, -free, row["index"], uuid))
+            candidates.append((v5 and free < 28000, util, -free, row["index"], uuid))
     if not candidates:
         raise SystemExit("No low-load device with sufficient memory in the current sample.")
-    _, _, index, uuid = min(candidates)
+    _, _, _, index, uuid = min(candidates)
     return index, uuid
 
 
@@ -115,9 +144,11 @@ def main():
     p = argparse.ArgumentParser()
     for k in ("root", "parent", "assets", "cpu", "dest", "checkout"):
         p.add_argument(k, type=Path)
+    p.add_argument("--control", type=Path, help="V4 reference run for V5")
     a = p.parse_args()
-    gate = verify(a.root, a.parent, a.assets, a.cpu, a.dest, a.checkout)
-    index, uuid = pick(a.dest)
+    v5 = a.control is not None
+    gate = verify(a.root, a.parent, a.assets, a.cpu, a.dest, a.checkout, a.control)
+    index, uuid = pick(a.dest, v5=v5)
     training = [
         "paired_walk.py",
         "train.py",
@@ -127,7 +158,7 @@ def main():
         "evaluate.py",
         "turn_review.py",
         "v4_bank.py",
-        "run_pair.sh",
+        "run_v5.sh" if v5 else "run_pair.sh",
     ]
     configs = [HERE / f for f in ("v4.json", "interface.json", "scenes.json", "v4_blind.json")]
     configs.extend(
@@ -140,6 +171,9 @@ def main():
             a.assets / "blind.json",
         ]
     )
+    if v5:
+        training.extend(["v5.py", "v5_run.py", "v5_final.py"])
+        configs.extend([HERE / "v5.json", a.dest / "control.json"])
     metadata = dict(
         task_name="G1 29 DoF V4 paired turn coverage",
         purpose="Pressure PPO from V3 1300, two independent 200-update runs with seed 43, checkpoint every 100. GPU smoke 128x16 and probe 4096x12 first.",
@@ -156,6 +190,13 @@ def main():
         bank_b_sha256=gate["bank_b"],
         log_path=str(a.dest),
     )
+    if v5:
+        metadata.update(
+            task_name="G1 29 DoF V5 tracking and stance",
+            purpose="Resume V3 1300 with post-step tracking, velocity preview and stance excess cost. GPU smoke 128x16, probe 4096x12, formal up to 4096x200, review every 50.",
+            dataset="LAFAN1, V4 B bank, 60 walks + 5 reversals. Seed 43. Monitor original, four dev and three turn dev.",
+            manifest_sha256=gate["bank_b"],
+        )
     write(a.dest / "task_metadata.json", metadata)
     (a.dest / "gpu_uuid").write_text(uuid + "\n")
     print("Selected GPU", index, uuid, flush=True)

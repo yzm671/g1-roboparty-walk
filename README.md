@@ -1,3 +1,36 @@
+# G1 步行 V5 轨迹跟踪与换向
+
+本分支保留 V3 第 1300 轮权重和 V4 B 组的 65 段训练动作。只训练一组组合改动，种子 43，正式训练最多 200 次更新。与 V4 B 同轮比较时可判断组合效果，单项贡献需要额外消融。机器人、29 维动作、控制频率、9 项随机化、完整自碰撞和固定起点评测规则沿用 V4。
+
+- 轨迹奖励按物理步结束时的参考帧计算，最后一帧封顶。短程位置误差尺度为 6.5 厘米，恢复项尺度为 35 厘米，最后 0.4 秒逐步增强位置项。根据参考速度向量的方向变化增强换向前的速度匹配。
+- 在原 167 维输入后追加 4 维。依次输入未来 0.2 秒和 0.6 秒相对当前的参考骨盆平面速度差，在实际骨盆航向下分解为 x、y 分量，单位为米每秒，截断到 ±3。每个时刻都限制在当前片段。策略输入变为 171 维，价值网络输入变为 309 维。原模型和 Adam 一阶、二阶矩仅在内存中补零，保留原有参数、学习率和步数。使用 `evaluate.py --v5` 回放新策略，旧接口需增加这 4 个输入。
+- 支撑足仍以 20 牛、连续 5 帧为准，用接触力加权的速度积分。单次支撑累计超过 1.5 厘米后只对新增超额距离追加 75% 代价，单步追加项按最多 1 厘米计算。足滑验收阈值保持 2 厘米。
+
+### V5 运行
+
+沿用下文 V4 的项目环境、V3 续训目录 `EXT_RUN` 和资产目录 `ASSETS`，另用 `CONTROL` 指向已完成的 V4 对照记录，`CODE` 指向干净的 V5 checkout。CPU 目录与原实验分开。登记须由操作者交互完成。
+
+```bash
+set -euo pipefail
+export CUDA_VISIBLE_DEVICES="" LP_NUM_THREADS=1
+work="$PROJECT_ROOT/outputs/g1_multi_v5"
+mkdir -p "$work"
+CPU=$(mktemp -d "$work/cpu_XXXXXX")
+git -C "$CODE" rev-parse HEAD > "$CPU/commit"
+py="$UV_PROJECT_ENVIRONMENT/bin/python"
+(cd "$CODE" && "$py" -B -m unittest -v test_monitor test_stance test_v5) > "$CPU/tests.log" 2>&1
+(cd "$CPU" && "$py" -B "$CODE/v5_run.py" cpu "$PROJECT_ROOT" "$EXT_RUN" "$ASSETS" "$CPU") > "$CPU/run.log" 2>&1
+echo 0 > "$CPU/exit"
+bash "$CODE/run_v5.sh" prepare "$PROJECT_ROOT" "$EXT_RUN" "$ASSETS" "$CPU" "$CONTROL"
+run=$(cat "$work/latest_run")
+# Run the following command inside an interactive tmux session.
+bash "$run/code/run_v5.sh" launch "$PROJECT_ROOT" "$EXT_RUN" "$ASSETS" "$CPU" "$run"
+```
+
+CPU 用 80 个环境更新 6 次。登记后依次进行 128 环境 16 次 GPU 冒烟、4096 环境 12 次短测和 4096 环境正式训练。三个阶段均从第 1300 轮独立开始。每 50 轮评测原步行、4 段常规开发动作和 3 段换向。全部达标且换向时间可测连续两次时提前结束，原动作不达标且常规开发动作全部失败连续三次也停止。开发集选模优先保留原步行，再比较完成数、达标数及跟踪与换向综合分。
+
+固定主比较为第 1500 轮。提前停止时主比较留空，单独报告停止点。训练结束后 `final/comparison.json` 按里程碑比较第 1300 轮和同轮 V4 B，要求原步行达标、常规开发集完整且均值相对起点不退步、达标数不下降、换向全部完成、平均终点误差和平均绝对时差降低、平均最大足滑不增加。`final/regression.json` 汇总开发集选中轮和最后一轮的测试、留出及历史 9 段换向回归结果。这些历史样本已在 V4 评测过。回归结果不参与选模。
+
 # G1 步行 V4 换向动作对照
 
 从 V3 续训时选中的第 1300 轮完整 PPO 权重启动两个独立实验。A 使用原 60 段训练动作，B 在相同顺序的 60 段后追加 5 段。两组都恢复 actor、critic、观测归一化、Adam 状态和自适应学习率，重新以种子 43 初始化仿真及采样。训练入口、网络、受力足滑奖励、域随机化、终止条件和 PPO 设置一致。每组执行 200 次更新，每次 4096 × 24 个环境步。抽样分布随训练库大小变化。
