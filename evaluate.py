@@ -67,7 +67,7 @@ def contacts(m, d, floor, feet):
     return forces.tolist(), speeds, sorted(others)
 
 
-def simulate(actor, it, asset, ref_file, extended=True, seed=None, observer=None):
+def simulate(actor, it, asset, ref_file, extended=True, seed=None, observer=None, substep_observer=None):
     with np.load(ref_file, allow_pickle=False) as data:
         ref = {k: data[k] for k in data.files}
     bn = ref["body_names"].tolist()
@@ -225,6 +225,8 @@ def simulate(actor, it, asset, ref_file, extended=True, seed=None, observer=None
                 tau = np.clip(kp * (target - d.qpos[qids]) - kd * d.qvel[vids], -tau_limit, tau_limit)
                 d.ctrl[motors] = tau
                 mj.mj_step(m, d)
+                if substep_observer is not None:
+                    substep_observer(m, d, floor, feet)
             # Position, orientation and foot contact data at the post-step instant.
             mj.mj_forward(m, d)
             assert np.isfinite(d.qpos).all() and np.isfinite(d.qvel).all()
