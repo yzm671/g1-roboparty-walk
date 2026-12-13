@@ -50,7 +50,7 @@ def turn_summary(rows):
     )
 
 
-def review_turns(root, policy, manifest, *, split="turn_dev"):
+def review_turns(root, policy, manifest, *, split="turn_dev", extended="preview"):
     spec = read(manifest)
     assert spec["split"] == split and spec["clips"]
     directory = root / "data" / spec["directory"]
@@ -72,7 +72,7 @@ def review_turns(root, policy, manifest, *, split="turn_dev"):
         def record(model, data, *args):
             actual.append(data.qpos[:2].copy())
 
-        result = simulate(actor, interface, model, path, extended="preview", seed=None, observer=record)
+        result = simulate(actor, interface, model, path, extended=extended, seed=None, observer=record)
         assert len(actual) == result["steps"] + 1
         event = turn_lag(target, np.asarray(actual), row["reversal_centers"])
         rows[name] = dict(**result, **event)

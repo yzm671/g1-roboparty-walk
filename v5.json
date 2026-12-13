@@ -1,0 +1,9 @@
+{
+  "base": "v4.json",
+  "control_commit": "980ce04a8ee79d60d7887e43daa04d481598356e",
+  "bank_b": "09951ed9136a7a78c3dc97f7face9280817d2120f98e607616b81f89890300d2",
+  "turn_dev": "9831531a9bbe395992a8be51c5f8d15661853aeb56c227ab7f2f6440b15f2cc6",
+  "blind": "8139ae8e04830ed4ecace544c4d0aad503d3a87bd4020ab77e8e91df1797330a",
+  "cpu": [["smoke", "B", 80, 6, 4]],
+  "gpu": [["gpu_smoke", "B", 128, 16, 0], ["target_scale_probe", "B", 4096, 12, 0], ["formal", "B", 4096, 200, 50]]
+}

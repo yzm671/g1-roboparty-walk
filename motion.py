@@ -7,7 +7,7 @@ from isaaclab.utils.math import quat_apply
 from isaaclab.managers import ObservationTermCfg, RewardTermCfg, TerminationTermCfg
 from robolab.tasks.manager_based.beyondmimic.mdp.commands import MotionCommand
 
-FRAMES = 201
+from v5 import FRAMES, clip_index, support_cost, tracking, velocity_preview
 
 
 class ClipCommand(MotionCommand):
@@ -23,6 +23,7 @@ class ClipCommand(MotionCommand):
             device=self.device,
         )
         self.stance = StanceDistance(self.num_envs, self.device)
+        self.v5_stats = torch.zeros(3, device=self.device, dtype=torch.long)
         self.load_stats = torch.zeros(4, device=self.device, dtype=torch.long)
         self.sample_counts = torch.zeros(self.clips, device=self.device, dtype=torch.long)
         self.ended_count = torch.zeros((), device=self.device, dtype=torch.long)
@@ -129,6 +130,24 @@ def lookahead(env):
     return torch.stack(fields, dim=1).clamp(-3, 3)
 
 
+def turn_preview(env):
+    m = env.command_manager.get_term("motion")
+    yaw = yaw_xyzw(m.robot.data.body_quat_w.torch[:, 0])
+    return velocity_preview(m.motion.root_body_lin_vel_w, m.time_steps, yaw)
+
+
+def tracking_v5(env):
+    m = env.command_manager.get_term("motion")
+    ref, data = m.motion, m.robot.data
+    k = clip_index(m.time_steps, 1)
+    dp = ref.root_body_pos_w[k, :2] + env.scene.env_origins[:, :2] - data.body_pos_w.torch[:, 0, :2]
+    dv = ref.root_body_lin_vel_w[k, :2] - data.body_com_lin_vel_w.torch[:, 0, :2]
+    dyaw = yaw_xyzw(ref.root_body_quat_w[k]) - yaw_xyzw(data.body_quat_w.torch[:, 0])
+    reward, turn, finish = tracking(dp, dv, dyaw, ref.root_body_lin_vel_w, k)
+    m.v5_stats[:2].add_(torch.stack(((turn > 0.25).sum(), (finish > 0).sum())))
+    return reward
+
+
 def track_reward(env):
     """Longer-range recovery alongside the precise near-target reward."""
     m = env.command_manager.get_term("motion")
@@ -177,6 +196,10 @@ def foot_slide(env, mode):
             )
         )
     )
+    if mode == "v5":
+        cost, excess = support_cost(distance, m.stance.path)
+        m.v5_stats[2].add_((excess > 0).sum())
+        return cost
     if mode == "pressure":
         # 2 mm in one 20 ms frame equals 0.1 m/s. Limit isolated impacts.
         return distance.clamp_max(0.02).sum(1) / 0.002
@@ -206,7 +229,7 @@ def verify_soles(env, motion):
     return [model.shape_label[int(i)].split("/")[-1] for i in indices[:8]]
 
 
-def configure(cfg, slip):
+def configure(cfg, slip, v5=False):
     cfg.scene.contact_forces.sensor_shape_prim_expr = [
         r"/World/envs/env_[0-9]+/Robot/Geometry/.*/(left|right)_ankle_roll_link/sphere(_[123])?"
     ]
@@ -219,5 +242,10 @@ def configure(cfg, slip):
     cfg.observations.critic.local_track = ObservationTermCfg(func=local_track)
     cfg.observations.policy.lookahead = ObservationTermCfg(func=lookahead)
     cfg.observations.critic.lookahead = ObservationTermCfg(func=lookahead)
-    cfg.rewards.pelvis_trajectory = RewardTermCfg(func=track_reward, weight=1.0)
+    if v5:
+        assert slip == "pressure"
+        cfg.observations.policy.turn_preview = ObservationTermCfg(func=turn_preview)
+        cfg.observations.critic.turn_preview = ObservationTermCfg(func=turn_preview)
+        slip = "v5"
+    cfg.rewards.pelvis_trajectory = RewardTermCfg(func=tracking_v5 if v5 else track_reward, weight=1.0)
     cfg.rewards.foot_slide = RewardTermCfg(func=foot_slide, weight=-0.15, params={"mode": slip})

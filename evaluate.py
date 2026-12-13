@@ -173,7 +173,7 @@ def simulate(actor, it, asset, ref_file, extended=True, seed=None, observer=None
                     3,
                 )
             )
-            if extended == "preview":
+            if extended in ("preview", "v5"):
                 mj.mj_jacBodyCom(m, d, jac_com, None, pelvis_id)
                 dx, dy = ref["body_lin_vel_w"][k, pel, :2] - (jac_com @ d.qvel)[:2]
                 future = [c * dx + s * dy, c * dy - s * dx]
@@ -183,6 +183,10 @@ def simulate(actor, it, asset, ref_file, extended=True, seed=None, observer=None
                     delta = refyaw[j] - refyaw[k]
                     future.extend([c * dx + s * dy, c * dy - s * dx, np.sin(delta), 1 - np.cos(delta)])
                 fields.append(np.clip(future, -3, 3))
+                if extended == "v5":
+                    from v5 import playback_preview
+
+                    fields.append(playback_preview(ref["body_lin_vel_w"][:, pel, :2], k, yaw))
         return np.concatenate(fields).astype(np.float32)
 
     rows = []
@@ -325,10 +329,12 @@ if __name__ == "__main__":
     cli.add_argument("policy", type=Path)
     cli.add_argument("output", type=Path)
     cli.add_argument("--split", choices=["train", "dev", "test", "holdout"], default="dev")
-    cli.add_argument("--v1", action="store_true")
+    version = cli.add_mutually_exclusive_group()
+    version.add_argument("--v1", action="store_true")
+    version.add_argument("--v5", action="store_true")
     cli.add_argument("--seed", type=int)
     opt = cli.parse_args()
-    result = evaluate(opt.root, opt.policy, opt.split, True if opt.v1 else "preview", opt.seed)
+    result = evaluate(opt.root, opt.policy, opt.split, True if opt.v1 else ("v5" if opt.v5 else "preview"), opt.seed)
     write(opt.output, result)
     for name, row in result["results"].items():
         print(name, row["steps"], row["endpoint_cm"], row["pass"])

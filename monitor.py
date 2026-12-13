@@ -41,6 +41,20 @@ def summarize(rows):
     )
 
 
+def include_turns(entry, turns):
+    summary = turns["summary"]
+    assert summary["total"] == 3 == len(turns["results"])
+    entry["walk_score"] = entry["score"]
+    entry["all_pass"] = entry["all_pass"] and summary["passed"] == summary["measured"] == 3
+    lag = summary["mean_abs_lag_s"]
+    timing = 0.0 if lag is None else 1 / (1 + lag / 0.12)
+    entry["score"] = (
+        0.50 * entry["walk_score"]
+        + 0.40 * statistics.fmean(map(score, turns["results"].values()))
+        + 0.10 * timing
+    )
+
+
 def decision(history):
     assert history
     # Plateau and regression are distinct from successful completion.
@@ -64,9 +78,10 @@ class StopTraining(Exception):
     pass
 
 
-def train_with_reviews(runner, root, out, iterations, *, turn_dev=None):
+def train_with_reviews(runner, root, out, iterations, *, turn_dev=None, v5=False):
     from evaluate import evaluate, write
 
+    version = "v5" if v5 else "preview"
     start = runner.current_learning_iteration
     save = runner.save
     reviews = out / "reviews"
@@ -85,7 +100,7 @@ def train_with_reviews(runner, root, out, iterations, *, turn_dev=None):
         directory = reviews / str(it)
         directory.mkdir()
         runner.export_policy_to_jit(path=str(directory), filename="policy.pt")
-        results = evaluate(root, directory / "policy.pt", split="dev")
+        results = evaluate(root, directory / "policy.pt", split="dev", extended=version)
         write(directory / "results.json", results)
         rows = results["results"]
         dev = [row for name, row in rows.items() if name.startswith("dev_")]
@@ -102,9 +117,11 @@ def train_with_reviews(runner, root, out, iterations, *, turn_dev=None):
         if turn_dev is not None:
             from turn_review import review_turns
 
-            turn = review_turns(root, directory / "policy.pt", turn_dev)
+            turn = review_turns(root, directory / "policy.pt", turn_dev, extended=version)
             write(directory / "turns.json", turn)
             entry["turns"] = turn["summary"]
+            if v5:
+                include_turns(entry, turn)
         history.append(entry)
         reason = decision(history)
         best = max(
@@ -112,7 +129,8 @@ def train_with_reviews(runner, root, out, iterations, *, turn_dev=None):
             key=lambda record: (
                 record["all_pass"],
                 record["original_pass"],
-                record["pass_dev"],
+                record["completed_dev"] + record["turns"]["complete"] if v5 else 0,
+                record["pass_dev"] + (record["turns"]["passed"] if v5 else 0),
                 record["score"],
             ),
         )

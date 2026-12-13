@@ -73,7 +73,7 @@ def command(root, dest, assets, files, device, stage):
     return list(map(str, args))
 
 
-def check_stage(dest, assets, files, device, stage):
+def check_stage(dest, assets, files, device, stage, *, v5=False):
     name, arm, envs, updates, interval = stage
     report = read(dest / name / "report.json")
     manifest = read(files[2][arm] / "manifest.json")
@@ -85,7 +85,20 @@ def check_stage(dest, assets, files, device, stage):
     assert report["clips"] == manifest["train_count"] == len(report["samples_per_clip"])
     assert min(report["samples_per_clip"]) > 0 and report["clip_end_count"] > 1
     assert report["seed"] == PLAN["seed"] and report["slip_mode"] == "pressure"
-    assert report["actions"] == 29 and report["observations"] == 167 and report["critic"] == 305
+    assert report["actions"] == 29 and report.get("v5", False) == v5
+    assert (report["observations"], report["critic"]) == ((171, 309) if v5 else (167, 305))
+    if v5:
+        assert report["zero_padded_policy_value_adam"]
+        assert report["learned_preview_norm"] > 0 and report["preview_action_delta"] > 1e-7
+        assert (
+            min(report[k] for k in ("turn_weight_samples", "finish_weight_samples", "excess_slip_samples"))
+            > 0
+        )
+        assert report["iterations_requested"] == updates
+        if name == "formal" and report["updates_completed"] != updates:
+            assert report["stop_reason"] in ("accepted_dev_twice", "dev_collapse", "dev_plateau")
+            assert 0 < report["updates_completed"] < updates and report["updates_completed"] % interval == 0
+            updates = report["updates_completed"]
     assert report["self_collision"] and len(report["events"]) == 9 and report["qualified_stances"] > 0
     assert report["invalid_force_samples"] == 0 and report["warm_start_max_action_error"] < 0.002
     assert report["optimizer_restore_checked"] and report["optimizer_states"] == 17
@@ -131,7 +144,14 @@ def cpu_baseline(root, parent, assets, teacher, dest):
     print("Baseline turn metrics", turns["summary"], flush=True)
 
 
-def main():
+def check_v5_assets(assets):
+    plan = read(HERE / "v5.json")
+    assert plan["base"] == "v4.json" and digest(assets / "B_bank/manifest.json") == plan["bank_b"]
+    for split in ("turn_dev", "blind"):
+        assert digest(assets / (split + ".json")) == plan[split]
+
+
+def main(v5=False):
     p = argparse.ArgumentParser()
     p.add_argument("mode", choices=["cpu", "gpu", "validate"])
     for name in ("root", "parent", "assets", "dest"):
@@ -150,12 +170,18 @@ def main():
         os.environ["CUDA_VISIBLE_DEVICES"] = ""
     files = inputs(root, parent, assets)
     device = "cuda:0" if gpu else "cpu"
-    stages = PLAN["gpu" if gpu else "cpu"]
+    stages = (read(HERE / "v5.json") if v5 else PLAN)["gpu" if gpu else "cpu"]
     commands = [command(root, dest, assets, files, device, stage) for stage in stages]
+    if v5:
+        check_v5_assets(assets)
+        for cmd in commands:
+            cmd.append("--v5")
     if args.mode == "validate":
-        assert [s[0] for s in stages] == ["gpu_smoke", "target_scale_probe", "A", "B"]
-        assert [s[2:] for s in stages] == [[128, 16, 0], [4096, 12, 0], [4096, 200, 100], [4096, 200, 100]]
-        assert [s[1] for s in stages] == ["B", "B", "A", "B"]
+        assert stages[:2] == [["gpu_smoke", "B", 128, 16, 0], ["target_scale_probe", "B", 4096, 12, 0]]
+        if v5:
+            assert stages[2:] == [["formal", "B", 4096, 200, 50]]
+        else:
+            assert stages[2:] == [["A", "A", 4096, 200, 100], ["B", "B", 4096, 200, 100]]
         for cmd, stage in zip(commands, stages, strict=True):
             assert cmd[cmd.index("--resume-after") + 1] == "1300"
             assert cmd[cmd.index("--bank") + 1] == str(files[2][stage[1]])
@@ -173,7 +199,7 @@ def main():
     for cmd, stage in zip(commands, stages, strict=True):
         print("Starting", stage, "from", files[0].name, flush=True)
         subprocess.run(cmd, check=True)
-        report = check_stage(dest, assets, files, device, stage)
+        report = check_stage(dest, assets, files, device, stage, v5=v5)
         print(
             "Passed",
             stage[0],

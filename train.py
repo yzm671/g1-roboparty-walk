@@ -25,6 +25,7 @@ cli.add_argument("--sensor-layout", action="store_true")
 cli.add_argument(
     "--resume-after", type=int, help="Restore optimizer and continue after this completed iteration"
 )
+cli.add_argument("--v5", action="store_true")
 cli.add_argument("--review", action="store_true")
 cli.add_argument("--bank", type=Path, help="Independent motion bank with its own manifest")
 cli.add_argument("--turn-dev", type=Path, help="Frozen development references for the paired turn experiment")
@@ -203,7 +204,10 @@ event_order = (
 )
 
 assert sha(asset_path) == manifest["urdf_sha256"]
-configure(cfg, opt.slip)
+assert not opt.v5 or (
+    opt.resume_after == 1300 and opt.slip == "pressure" and (not opt.review or opt.turn_dev)
+)
+configure(cfg, opt.slip, v5=opt.v5)
 cfg.observations.policy.enable_corruption = True
 
 import gymnasium as gym
@@ -212,6 +216,7 @@ task = "G1-Multi-Walk"
 gym.register(id=task, entry_point="isaaclab.envs:ManagerBasedRLEnv", disable_env_checker=True)
 args.task = task
 report = dict(
+    v5=opt.v5,
     slip_mode=opt.slip,
     seed=opt.seed,
     device=opt.device,
@@ -233,6 +238,11 @@ def warm_start(runner, obs):
         assert weights["mlp.0.weight"].shape[1] == old_dim
         if opt.resume_after is None:
             getattr(runner.alg, name).load_state_dict(weights, strict=True)
+    if opt.v5:
+        from v5 import widen_from_1300
+
+        widen_from_1300(source)
+        report["zero_padded_policy_value_adam"] = True
     if opt.resume_after is not None:
         # RSL-RL saves the index of the update that just finished.
         loaded_iteration = runner.alg.load(source, load_cfg=None, strict=True)
@@ -260,7 +270,7 @@ def warm_start(runner, obs):
     with torch.inference_mode():
         actor = runner.alg.get_policy()
         teacher = torch.jit.load(str(opt.teacher), map_location=opt.device).eval()
-        expected = teacher(obs["policy"]).cpu()
+        expected = teacher(obs["policy"][:, :167]).cpu()
         actual = actor(obs).cpu()
         torch.testing.assert_close(actual, expected, rtol=2e-4, atol=2e-4)
         report["warm_start_max_action_error"] = float((actual - expected).abs().max())
@@ -272,17 +282,28 @@ def interface_check(world, obs, motion):
     assert motion.clips == manifest["train_count"] >= 24
     assert abs(float(motion.motion.fps.item()) * world.step_dt - 1.0) < 1e-6
     assert world.action_manager.total_action_dim == 29
-    assert obs["policy"].shape == (opt.num_envs, 167) and obs["critic"].shape == (opt.num_envs, 305)
+    policy_dim, critic_dim = (171, 309) if opt.v5 else (167, 305)
+    assert obs["policy"].shape == (opt.num_envs, policy_dim) and obs["critic"].shape == (
+        opt.num_envs,
+        critic_dim,
+    )
+    if opt.v5:
+        from motion import turn_preview
+
+        preview = turn_preview(world)
+        torch.testing.assert_close(obs["policy"][:, 167:], preview)
+        torch.testing.assert_close(obs["critic"][:, 305:], preview)
+        assert preview.abs().max() > 0
     torch.testing.assert_close(obs["policy"][:, :58], motion.command, rtol=0, atol=0)
     torch.testing.assert_close(obs["policy"][:, 151:157], local_track(world))
     torch.testing.assert_close(obs["critic"][:, 289:295], local_track(world))
-    torch.testing.assert_close(obs["policy"][:, -10:], lookahead(world))
-    torch.testing.assert_close(obs["critic"][:, -10:], lookahead(world))
+    torch.testing.assert_close(obs["policy"][:, 157:167], lookahead(world))
+    torch.testing.assert_close(obs["critic"][:, 295:305], lookahead(world))
     active = world.event_manager.active_terms
     assert set(event_order) == {term for phase in ("startup", "interval") for term in active.get(phase, [])}
     report.update(
-        observations=167,
-        critic=305,
+        observations=policy_dim,
+        critic=critic_dim,
         actions=29,
         clips=motion.clips,
         events=list(event_order),
@@ -293,6 +314,8 @@ def interface_check(world, obs, motion):
         # Exercise the final frame of the last clip and one ordinary transition.
         motion.time_steps[0] = FRAMES - 1
         torch.testing.assert_close(lookahead(world)[0, 2:], torch.zeros(8), atol=1e-6, rtol=0)
+        if opt.v5:
+            torch.testing.assert_close(turn_preview(world)[0], torch.zeros(4), atol=1e-6, rtol=0)
         report["no_preview_leak"] = True
         motion.time_steps[0] = motion.clips * FRAMES - 1
         motion.time_steps[1] = 0
@@ -343,7 +366,7 @@ try:
         if opt.review:
             from monitor import train_with_reviews
 
-            review = train_with_reviews(runner, root, out, opt.iterations, turn_dev=opt.turn_dev)
+            review = train_with_reviews(runner, root, out, opt.iterations, turn_dev=opt.turn_dev, v5=opt.v5)
             report.update(stop_reason=review["stop"], best=review["best"])
         else:
             runner.learn(num_learning_iterations=opt.iterations, init_at_random_ep_len=False)
@@ -372,6 +395,17 @@ try:
             action = inference(obs)
             jit = torch.jit.load(str(folder / "exported/policy.pt"), map_location=opt.device).eval()
             torch.testing.assert_close(jit(obs["policy"][:8]), action[:8], atol=2e-4, rtol=2e-4)
+            if opt.v5:
+                sample = obs["policy"][:64]
+                ablated = sample.clone()
+                ablated[:, 167:] = 0
+                delta = (jit(sample) - jit(ablated)).abs().max()
+                assert torch.isfinite(delta) and delta > 1e-7
+                report["preview_action_delta"] = float(delta)
+                report["learned_preview_norm"] = float(
+                    runner.alg.actor.state_dict()["mlp.0.weight"][:, 167:].norm()
+                )
+                assert report["learned_preview_norm"] > 0
             obs, reward, done, _ = env.step(action)
             for tensor in (action, obs["policy"], obs["critic"], reward):
                 assert torch.isfinite(tensor).all()
@@ -411,6 +445,10 @@ try:
             invalid_force_samples=invalid,
         )
         assert min(loads, stances, nonzero) > 0 and invalid == 0, report
+        if opt.v5:
+            turns, ends, excess = motion.v5_stats.tolist()
+            report.update(turn_weight_samples=turns, finish_weight_samples=ends, excess_slip_samples=excess)
+            assert min(turns, ends, excess) > 0
         report["passed"] = True
         print(json.dumps(report), flush=True)
 except Exception as exc:
