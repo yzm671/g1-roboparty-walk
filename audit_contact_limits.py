@@ -69,9 +69,12 @@ def main():
     cli = argparse.ArgumentParser()
     for name in ("root", "mj_capture", "newton_capture", "out"):
         cli.add_argument(name, type=Path)
+    cli.add_argument(
+        "--builder-defaults", action="store_true", help="Use a nominal conversion, not a runtime dump"
+    )
     a = cli.parse_args()
     verified = read(a.mj_capture / "verified.json")
-    cfg = read(a.newton_capture / "constraint_settings.json")
+    cfg = None if a.builder_defaults else read(a.newton_capture / "constraint_settings.json")
     report = read(a.newton_capture / "report.json")
     assert report["passed"] and max(report["max_state_error"]) < 1e-4
     it = read(Path(__file__).with_name("interface.json"))
@@ -89,6 +92,17 @@ def main():
     after = before.copy()
     params = {}
     for n in joints:
+        j = m.joint(n).id
+        if a.builder_defaults:
+            # Newton 1.6.1 ModelBuilder.JointDofConfig defaults and
+            # update_jnt_solref_from_invweight0_kernel using the XML inertia.
+            invw = m.dof_invweight0[m.jnt_dofadr[j]]
+            scale = invw * (1.0 - m.jnt_solimp[j, 1])
+            assert scale > 0
+            ke, kd = 1e4 * scale, 1e1 * scale
+            after[j] = (2.0 / kd, 0.5 * kd / np.sqrt(ke))
+            params[n] = dict(mj=before[j].tolist(), estimated=after[j].tolist(), scale=float(scale))
+            continue
         hits = [
             i
             for i, (label, name) in enumerate(zip(cfg["labels"], cfg["names"], strict=True))
@@ -96,7 +110,6 @@ def main():
         ]
         assert len(hits) == 1, (n, cfg["labels"])
         h = hits[0]
-        j = m.joint(n).id
         np.testing.assert_allclose(cfg["jnt_range"][h], m.jnt_range[j], atol=1e-5, rtol=0)
         after[j] = cfg["jnt_solref"][h]
         params[n] = dict(
@@ -106,7 +119,12 @@ def main():
             newton_imp=cfg["jnt_solimp"][h],
         )
     print("Ankle constraint parameters", params, flush=True)
-    results = dict(physical_dt=float(m.opt.timestep), joint_settings=params, rows={})
+    results = dict(
+        physical_dt=float(m.opt.timestep),
+        joint_settings=params,
+        rows={},
+        parameter_source="builder_defaults_xml_inertia" if a.builder_defaults else "runtime",
+    )
     rows = []
     with np.load(a.newton_capture / "matched.npz", allow_pickle=False) as x:
         cases = x["keys"].tolist()
