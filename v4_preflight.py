@@ -15,9 +15,7 @@ def git(repo, *args):
     return subprocess.check_output(["git", "-C", repo, *args], text=True).strip()
 
 
-def verify(root, parent, assets, cpu, dest, checkout, control=None):
-    v5 = control is not None
-    profile = read(HERE / "v5.json") if v5 else PLAN
+def verify_runtime(root, assets, cpu, dest, checkout, *, allow_packaging=False):
     assert HERE == dest / "code"
     assert read(cpu / "exit") == read(assets / "build.exit") == read(assets / "blind.exit") == 0
     assert (cpu / "tests.log").read_text().strip().endswith("OK")
@@ -35,18 +33,25 @@ def verify(root, parent, assets, cpu, dest, checkout, control=None):
     for path, expected in prior["files"].items():
         if not path.startswith("tmp/"):
             assert digest(root / path) == expected, path
-    files = inputs(root, parent, assets)
     cpu_sha = (cpu / "commit").read_text().strip()
     commit = git(checkout, "rev-parse", "HEAD")
     assert not git(checkout, "status", "--porcelain")
     # Packaging code may be added after the smoke test. Verify the actual training tree byte for byte.
     for path in git(checkout, "ls-tree", "--name-only", cpu_sha).splitlines():
-        if v5 and path == "v4_preflight.py":
+        if allow_packaging and path == "v4_preflight.py":
             continue  # Registration only, never imported by the smoke or PPO runner.
         if path.endswith((".py", ".json")):
             assert git(checkout, "rev-parse", cpu_sha + ":" + path) == git(
                 checkout, "hash-object", HERE / path
             ), path
+    return prior, cpu_sha, commit
+
+
+def verify(root, parent, assets, cpu, dest, checkout, control=None):
+    v5 = control is not None
+    profile = read(HERE / "v5.json") if v5 else PLAN
+    prior, cpu_sha, commit = verify_runtime(root, assets, cpu, dest, checkout, allow_packaging=v5)
+    files = inputs(root, parent, assets)
     checked = {}
     for stage in profile["cpu"]:
         checked[stage[0]] = check_stage(cpu, assets, files, "cpu", stage, v5=v5)

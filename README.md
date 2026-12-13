@@ -1,3 +1,38 @@
+# G1 步行 V6-A 支撑足滑对照
+
+冻结 V3 第 1300 轮基线和 V5 第 1500 轮起点。两组各自从同一份 1500 轮 PPO 权重恢复，保持 171 维策略输入、309 维价值网络输入、29 维动作和全部预瞄，恢复学习率与 17 组 Adam 状态，起始优化器步数 30020。两组使用相同种子 43、65 段动作、4096 个环境、24 步采样、完整接触及原有随机化。每组独立训练 50 轮，分别在第 1525、1550 轮保存并评测。
+
+### 唯一实验变量
+
+- A 沿用 V5 原足滑代价。B 在相同代价上增加一项，保持总奖励中的权重 −0.15 不变。两组都计算并记录新增量，仅 B 将其计入奖励。
+- 足底压力加权速度在载荷达到 20 N 且连续至少 5 帧时计入支撑滑动距离，离地或重置时清零。B 的额外边际代价在累计滑动 10 mm 以内为零，从 10 mm 到 20 mm 线性增到 1，之后保持 1。用积分函数在本步前后的差值计费，第 5 帧首次结算前 4 个时间间隔。额外距离代价上限为每脚每步 10 mm，除以 2 mm 归一化。支撑结束后不追扣，验收仍按最大足滑 2 cm。
+- `ramp_total` 为两个足底、所有环境累计的额外代价对应距离，单位为米，尚未归一化。它只用于确认奖励分支被触发。A、B 回报的定义已不同，用固定起点评测判断效果。
+
+### 运行与验收
+
+在项目环境下准备 V3 基线运行目录 `BASE`、V5 运行目录 `PARENT` 和 V4 动作目录 `ASSETS`。`CODE` 指向本分支干净的 checkout。脚本不向基线及上游目录写入模型。CPU 使用 80 个环境分别运行 6 轮，重算并核对 1500 的 8 段起点评测，验证策略、价值网络、Adam、预瞄、接触、检查点重载、JIT 和 ONNX。
+
+```bash
+set -euo pipefail
+export CUDA_VISIBLE_DEVICES="" LP_NUM_THREADS=1
+work="$PROJECT_ROOT/outputs/g1_v6a"
+mkdir -p "$work"
+CPU=$(mktemp -d "$work/cpu_XXXXXX")
+git -C "$CODE" rev-parse HEAD > "$CPU/commit"
+py="$UV_PROJECT_ENVIRONMENT/bin/python"
+(cd "$CODE" && "$py" -B -m unittest -v test_monitor test_stance test_v5 test_v6a) > "$CPU/tests.log" 2>&1
+(cd "$CPU" && "$py" -B "$CODE/v6a_run.py" cpu "$PROJECT_ROOT" "$BASE" "$PARENT" "$ASSETS" "$CPU") > "$CPU/run.log" 2>&1
+echo 0 > "$CPU/exit"
+bash "$CODE/run_v6a.sh" prepare "$PROJECT_ROOT" "$BASE" "$PARENT" "$ASSETS" "$CPU"
+run=$(cat "$work/latest_run")
+# Enter the registration key only at the interactive prompt in tmux.
+bash "$run/code/run_v6a.sh" launch "$PROJECT_ROOT" "$BASE" "$PARENT" "$ASSETS" "$CPU" "$run"
+```
+
+登记后先对新增代价做 GPU 冒烟和正式规模短测，分别为 128 环境 16 次更新、4096 环境 12 次更新。随后顺序执行 A 和 B。每个阶段均从 1500 独立启动，预检权重不会传入正式训练。每次测评包含原步行、4 段常规开发、3 段换向开发。优先查看两组 `reviews/1525` 和 `reviews/1550` 下相同轮次的结果，`ppo/exported` 可能是各自的开发集最佳轮。
+
+训练结束释放 GPU，自动在 CPU 生成 `final/comparison.json`，列出起点、两次配对差值和逐项条件。判为连续改善须在两次比较中都保留原步行达标、两组均走完 7 段开发动作、各开发组达标数不降、两类开发组平均最大足滑均严格下降，终点误差与换向绝对时差均不增加。缺失指标不计改善。单种子对照用于决定是否继续验证，不能据此推断统计显著性。固定使用两组 1550 轮评测 20 段历史回归，`final/regression.json` 同时列出 V5 起点。历史回归不参与选模。
+
 # G1 步行 V5 轨迹跟踪与换向
 
 本分支保留 V3 第 1300 轮权重和 V4 B 组的 65 段训练动作。只训练一组组合改动，种子 43，正式训练最多 200 次更新。与 V4 B 同轮比较时可判断组合效果，单项贡献需要额外消融。机器人、29 维动作、控制频率、9 项随机化、完整自碰撞和固定起点评测规则沿用 V4。
