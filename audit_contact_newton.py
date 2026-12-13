@@ -5,7 +5,7 @@ import numpy as np
 import torch
 
 from audit_contact_mj import POLICIES, SCENES, SOURCE
-from evaluate import INTERFACE, read, sha
+from evaluate import INTERFACE, read, sha, write
 from motion import sole_measurement
 from stance import loaded_velocity
 
@@ -118,6 +118,19 @@ def run_replay(world, motion, opt, out, report):
     report["termination_terms"] = list(world.termination_manager.active_terms)
     report["events_active"] = {str(k): list(v) for k, v in world.event_manager.active_terms.items()}
     print("Newton configuration", report, flush=True)
+    solver = NewtonManager._solver
+    compiled = solver.mj_model
+    runtime = solver.mjw_model
+    limit_settings = dict(
+        names=[compiled.joint(j).name for j in range(compiled.njnt)],
+        labels=[solver.model.joint_label[int(j)] for j in solver.mjc_jnt_to_newton_jnt.numpy()[0]],
+        jnt_solref=runtime.jnt_solref.numpy()[0].tolist(),
+        jnt_solimp=runtime.jnt_solimp.numpy()[0].tolist(),
+        jnt_range=compiled.jnt_range.tolist(),
+        dt=float(compiled.opt.timestep),
+    )
+    write(out / "constraint_settings.json", limit_settings)
+    print("Captured nominal joint limit settings", flush=True)
     NewtonManager.set_decimation(1)
     assert int(NewtonManager._decimation) == 1 and int(world.cfg.decimation) == 4
     ref = motion.motion
