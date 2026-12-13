@@ -1,0 +1,12 @@
+{
+  "resume_after": 1300,
+  "seed": 43,
+  "source_sha256": "dcab98dc07814f0d6f28fb918aa15aa744eeb527c2364f2e5d3e829263db02e8",
+  "teacher_sha256": "d774f0d7ea2154923e7cd140b8bf0e005c6943443b49d6c092c59731906bbfff",
+  "original_manifest_sha256": "c14b364f2d059a48949d99dc7509cb9e8cc28eb3cc73382ed57e3161ff8ae1c5",
+  "shortlist_sha256": "f9df411761082f0a9125db2b1dfc721064cab6eaa297e2f189a091d93eed9965",
+  "append": ["train_extra_00", "train_extra_01", "train_extra_04", "train_extra_06", "train_extra_07"],
+  "turn_dev": ["train_extra_10", "train_extra_14", "train_extra_15"],
+  "cpu": [["smoke_A", "A", 80, 6, 4], ["smoke_B", "B", 80, 6, 4]],
+  "gpu": [["gpu_smoke", "B", 128, 16, 0], ["target_scale_probe", "B", 4096, 12, 0], ["A", "A", 4096, 200, 100], ["B", "B", 4096, 200, 100]]
+}
