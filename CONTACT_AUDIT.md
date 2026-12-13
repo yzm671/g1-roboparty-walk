@@ -16,6 +16,7 @@ python -B train.py "$ROOT" "$OUT/nw/data" \
   --bank "$BANK" --contact-replay "$PAIR" --mj-states "$OUT/mj/data" \
   --source "$PAIR/A/ppo/model_1550.pt" --teacher "$PAIR/A/reviews/1550/policy.pt" \
   --device cpu --num-envs 6 --v5 --resume-after 1550
+python -B audit_contact_limits.py "$ROOT" "$OUT/mj/data" "$OUT/nw/data" "$OUT/limits"
 python -B contact_metrics.py "$OUT"
 python -B -m unittest test_contact_metrics
 ```
@@ -29,6 +30,7 @@ The replay branch in `train.py` exits before construction of the PPO runner. The
 * The 500 Hz capture uses a scratch data instance for an endpoint forward calculation. It checks all coincident samples and the unchanged original rollout. `dense_cm` keeps the original bounds and zeroes speed below 20 N. The separate high-rate segmentation requires 41 samples for the same minimum elapsed 80 ms. The phase sweep samples each fixed trajectory at 10 possible offsets, without updating the actor or changing its action timing. These diagnostics leave the acceptance rule unchanged.
 * Newton uses the original environment's nominal URDF, self-collisions and contact sensor. Observation corruption and the nine random events are disabled. The two policies each run on all three clips with an explicit reference index and no automatic reset. Ignore samples beyond the first termination. Check the first observation and action errors, the sensor layout, and the termination terms in `nw/data/report.json`.
 * The second Newton pass initializes each MuJoCo endpoint independently and requests the last recorded PD torque for one 5 ms physics step. Check pre-step joint positions, joint velocities, sphere positions and tangential velocities before interpreting matches. The resulting forces and a MuJoCo endpoint forward solve have different solver timing. Use the binary agreement and intersection over union to assess sensitivity. The reconstructed sequence is not a free-running Newton trial.
+* The constraint diagnostic reads the actual MJWarp limit response parameters. It independently reconstructs the MuJoCo endpoint forces with a cold solver state, then repeats with only the four ankle joint limit `jnt_solref` entries copied from the runtime model. Joint angles, ranges, velocities, torques and time steps remain fixed. Compare both reconstructions against the same Newton loads. The reset error compares cold reconstruction against the archived MuJoCo forces. This test does not estimate the gait that would result from training with another solver setting.
 
 ## Files
 
