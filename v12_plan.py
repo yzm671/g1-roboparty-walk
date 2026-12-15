@@ -66,6 +66,8 @@ def predict(
 
 
 class Planner:
+    select = staticmethod(choose)
+
     def __init__(self, actor, it, data, tasks, first, parent=None, verify=True, static=False):
         self.actor, self.it, self.first, self.parent, self.verify = actor, it, first, parent, verify
         self.tap = Trace()
@@ -125,7 +127,7 @@ class Planner:
                 for p in profiles
             ]
             rows = [x[0] for x in candidates]
-            index = choose(rows)
+            index = self.select(rows)
             self.active = (w, profiles[index])
             self.plans.append(dict(begin=k, end=end, peak=w.e["k"], selected=index, rows=rows))
             if self.verify:

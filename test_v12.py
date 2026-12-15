@@ -5,10 +5,18 @@ from v9_eval import Trace
 from v12_timing import brake_weight, choose, transfer_stats, motion_bounds
 from v12_plan import Planner
 from v12_joint import choose_full
+from v12_review import recheck
 from v9_eval import describe
 
 
 class TestTiming(unittest.TestCase):
+    def test_recheck(self):
+        ok = dict(complete=True, consecutive=5, cost=2.0)
+        miss = dict(ok, consecutive=0, cost=0.1)
+        self.assertEqual(recheck([ok, dict(ok, cost=0.2)]), 0)
+        self.assertEqual(recheck([miss, ok]), 1)
+        self.assertEqual(recheck([dict(complete=False), miss]), 1)
+
     def test_joint_selection(self):
         base = dict(
             path=[0, 0], counts=[18, 0], peak50_cm=4.0, peak_cm=3.0, all_cm=80.0, end_cm=11.0, cost=1.0
