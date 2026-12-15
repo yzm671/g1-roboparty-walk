@@ -30,7 +30,7 @@ GUIDE = Profile("guide", 6)
 ANKLE = Profile("ankle", 6, "ankle")
 WAIT = Profile("wait", 6, "ankle", True)
 COUPLED = Profile("coupled", 6, "leg", True, True)
-FLOW = Profile("flow", 6, "leg", False, True)
+FLOW = Profile("flow", 6, "leg", True, False)
 BRAKE = Profile("brake", 6, "ankle", True, True)
 ARMS = (GUIDE, ANKLE, WAIT, BRAKE, COUPLED, FLOW)
 
@@ -133,7 +133,10 @@ class Window:
         for j in cols:
             if delta[j]:
                 old = float(base[j] - act[j]) * self.scales[j]
-                new[j] += (np.clip(old + delta[j], -self.limits[j], self.limits[j]) - old) / self.scales[j]
+                # V11 adds a Python scalar to a float32 action. NumPy float64
+                # addition rounds at a different point in the closed loop.
+                increment = float(np.clip(old + delta[j], -self.limits[j], self.limits[j]) - old)
+                new[j] += increment / float(self.scales[j])
         return new
 
     def action(self, profile, m, d, floor, feet, k, act, previous=None):
