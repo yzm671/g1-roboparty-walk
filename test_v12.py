@@ -6,10 +6,19 @@ from v12_timing import brake_weight, choose, transfer_stats, motion_bounds
 from v12_plan import Planner
 from v12_joint import choose_full
 from v12_review import recheck
+from v12_alignment import alignment
 from v9_eval import describe
 
 
 class TestTiming(unittest.TestCase):
+    def test_phase_alignment(self):
+        x = np.zeros((20, 2))
+        x[7:12] = [0.1, -0.12]
+        x[8, 1] = -0.15
+        x[12] = [-0.1, -0.3]
+        r = alignment(x, dict(start=5, end=16, k=12, x=0.2))
+        self.assertEqual(r, dict(target=12, intervals=[[8, 12]], peak=9, offset_ms=-60))
+
     def test_recheck(self):
         ok = dict(complete=True, consecutive=5, cost=2.0)
         miss = dict(ok, consecutive=0, cost=0.1)
