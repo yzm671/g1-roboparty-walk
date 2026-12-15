@@ -67,7 +67,8 @@ def contacts(m, d, floor, feet):
     return forces.tolist(), speeds, sorted(others)
 
 
-def simulate(actor, it, asset, ref_file, extended=True, seed=None, observer=None, substep_observer=None):
+def simulate(actor, it, asset, ref_file, extended=True, seed=None, observer=None, substep_observer=None,
+             planner=None):
     with np.load(ref_file, allow_pickle=False) as data:
         ref = {k: data[k] for k in data.files}
     bn = ref["body_names"].tolist()
@@ -142,7 +143,7 @@ def simulate(actor, it, asset, ref_file, extended=True, seed=None, observer=None
     jac_com = np.empty((3, m.nv))
     pelvis_id = m.body("pelvis").id
 
-    def observe(k):
+    def observe(k, d, last):
         mat = d.xmat[m.body("pelvis").id].reshape(3, 3)
         fields = [
             ref["joint_pos"][k, ncols],
@@ -189,6 +190,26 @@ def simulate(actor, it, asset, ref_file, extended=True, seed=None, observer=None
                     fields.append(playback_preview(ref["body_lin_vel_w"][:, pel, :2], k, yaw))
         return np.concatenate(fields).astype(np.float32)
 
+    def advance(d, act, tap):
+        target = it["action_offset"] + act * np.asarray(it["action_scale"])
+        for sub in range(dec):
+            tau = np.clip(kp * (target - d.qpos[qids]) - kd * d.qvel[vids], -tau_limit, tau_limit)
+            d.ctrl[motors] = tau
+            mj.mj_step(m, d)
+            if tap is not None:
+                tap(m, d, floor, feet)
+        mj.mj_forward(m, d)
+
+    def termination(d, k, other):
+        why = []
+        if abs(d.xpos[torso, 2] - ref["body_pos_w"][k, rids[t], 2]) > 0.25:
+            why.append("anchor_pos")
+        if abs(d.xmat[torso, 8] - R.from_quat(ref["body_quat_w"][k, rids[t]]).as_matrix()[2, 2]) > 0.8:
+            why.append("anchor_ori")
+        if other:
+            why.append("nonfoot_floor_contact")
+        return why
+
     rows = []
     reasons = []
     rng = np.random.default_rng(seed)
@@ -205,30 +226,27 @@ def simulate(actor, it, asset, ref_file, extended=True, seed=None, observer=None
             if k in pulse:
                 d.qvel[:2] += pulse[k]
                 mj.mj_forward(m, d)
-            ob = observe(k)
+            ob = observe(k, d, last)
             if seed is not None:
                 ob[58:61] += rng.uniform(-0.1, 0.1, 3)
                 ob[61:64] += rng.uniform(-0.02, 0.02, 3)
                 ob[64:93] += rng.uniform(-0.005, 0.005, 29)
                 ob[93:122] += rng.uniform(-0.25, 0.25, 29)
             act = actor(torch.from_numpy(ob[None]))[0].numpy().copy()
+            if planner is not None:
+                assert it["clip_actions"] is None
+                act = planner(k, m, d, floor, feet, act, observe, advance, termination)
+                assert act.shape == (29,) and act.dtype == np.float32
             assert np.isfinite(act).all()
             if it["clip_actions"] is not None:
                 act = np.clip(act, -it["clip_actions"], it["clip_actions"])
 
-            target = it["action_offset"] + act * np.asarray(it["action_scale"])
             if not np.array_equal(ob[:58], np.r_[ref["joint_pos"][k, ncols], ref["joint_vel"][k, ncols]]):
                 raise AssertionError("reference mismatch")
 
             last = act
-            for sub in range(dec):
-                tau = np.clip(kp * (target - d.qpos[qids]) - kd * d.qvel[vids], -tau_limit, tau_limit)
-                d.ctrl[motors] = tau
-                mj.mj_step(m, d)
-                if substep_observer is not None:
-                    substep_observer(m, d, floor, feet)
+            advance(d, act, substep_observer)
             # Position, orientation and foot contact data at the post-step instant.
-            mj.mj_forward(m, d)
             assert np.isfinite(d.qpos).all() and np.isfinite(d.qvel).all()
             assert abs(d.time - (k + 1) * 0.02) < 1e-7 and not any(w.number for w in d.warning)
             p = min(k + 1, N - 1)
@@ -249,12 +267,7 @@ def simulate(actor, it, asset, ref_file, extended=True, seed=None, observer=None
             if observer is not None:
                 observer(m,d,floor,feet,forces,speeds)
             # IsaacLab termination is evaluated before the motion command is advanced.
-            if abs(d.xpos[torso, 2] - ref["body_pos_w"][k, rids[t], 2]) > 0.25:
-                reasons.append("anchor_pos")
-            if abs(d.xmat[torso, 8] - R.from_quat(ref["body_quat_w"][k, rids[t]]).as_matrix()[2, 2]) > 0.8:
-                reasons.append("anchor_ori")
-            if other:
-                reasons.append("nonfoot_floor_contact")
+            reasons.extend(termination(d, k, other))
             rows.append(
                 dict(
                     t_s=float(d.time),
