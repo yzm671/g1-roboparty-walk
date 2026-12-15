@@ -3,9 +3,22 @@ import numpy as np
 from v13_audit import rotate, angle
 from v13_control import cutoff, support_yaw
 from v13_balance import polygon_gap
+from v13_retarget import project, smooth_shift
 
 
 class TestAxes(unittest.TestCase):
+    def test_fixed_endpoints(self):
+        c = np.zeros((40, 2))
+        c[10:30, 1] = 1.0
+        shift = smooth_shift(c, 0.75)
+        np.testing.assert_array_equal(shift[[0, 1, -2, -1]], 0.0)
+        self.assertLessEqual(abs(shift).max(), 0.040001)
+        self.assertGreater(shift[21, 1], 0.0)
+
+    def test_project(self):
+        pts = np.array([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]])
+        np.testing.assert_allclose(project([0.75, -1.0], pts), [0.75, 0.0])
+
     def test_polygon(self):
         pts = np.array([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]])
         self.assertEqual(polygon_gap([0.5, 0.5], pts), 0.0)
