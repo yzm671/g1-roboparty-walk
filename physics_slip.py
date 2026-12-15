@@ -3,9 +3,14 @@
 import torch
 from stance import loaded_velocity
 
+# Training-only, same 584 physics samples from the 80-env CPU smoke.
+# This factor is frozen before any GPU run. No online batch coupling.
+BASE_SCALE = 12.545002549886703 / 22.587674014270306
+
 
 class StepIntegral:
-    def __init__(self, size, device, dt, repeat):
+    def __init__(self, size, device, dt, repeat, scale=1.0):
+        self.scale = scale
         assert abs(dt * repeat - 0.02) < 1.0e-8 and repeat > 1
         self.dt = dt
         self.repeat = repeat
@@ -50,7 +55,7 @@ class StepIntegral:
         )
         # Keep the qualified 50 Hz excess term, its scale and the 2 mm unit.
         # Do not discard the first 80 ms, cap the integrated distance or charge it twice.
-        return (self.ds + 0.75 * excess.clamp_max(0.010)).sum(1) / 0.002
+        return (self.ds * self.scale + 0.75 * excess.clamp_max(0.010)).sum(1) / 0.002
 
     def report(self):
         invalid, loaded, mismatch, measured, delta, previous = self.stats.tolist()
@@ -65,6 +70,8 @@ class StepIntegral:
             invalid=invalid,
             endpoint_mismatch=mismatch,
             integrated_m=measured,
+            scale=self.scale,
+            charged_base_m=measured * self.scale,
             endpoint_delta_m=delta,
             legacy_capped_m=previous,
         )
@@ -76,7 +83,7 @@ def install(world, motion):
     dt, repeat = world.physics_dt, world.cfg.decimation
     assert abs(dt - 0.005) < 1.0e-8 and repeat == 4, (dt, repeat)
     assert world.scene["contact_forces"].cfg.update_period <= dt
-    meter = StepIntegral(motion.num_envs, motion.device, dt, repeat)
+    meter = StepIntegral(motion.num_envs, motion.device, dt, repeat, BASE_SCALE)
     motion.integral = meter
     # Use the environment's standard explicit decimation loop. Newton otherwise
     # folds the four solver calls and exposes contacts only at the end.

@@ -36,6 +36,10 @@ def prepare(root, base, parent, assets, cpu, dest, checkout):
     prior, cpu_sha, commit = verify_runtime(root, assets, cpu, dest, checkout)
     files = frozen(root, base, parent, assets)
     smoke = verified(cpu, assets, files, "cpu", CPU)
+    unscaled = Path((root / "outputs/g1_v7/calibration_cpu").read_text().strip()) / "smoke/report.json"
+    assert digest(unscaled) == "efac164bfab6ac7b8cf09dbe979a2a26a333503025eb4bf0083a14153a201084"
+    previous = read(unscaled)["physics_slip"]
+    assert smoke["physics_slip"]["scale"] == previous["legacy_capped_m"] / previous["integrated_m"]
     assert smoke == read(cpu / "smoke_summary.json") and smoke["physics_slip"]["physics_hz"] == 200
     parity = read(cpu / "parity.json")
     assert set(parity) == {"q", "dq", "pos", "phase", "done"} and max(parity.values()) < 1e-5
@@ -141,6 +145,17 @@ def gpu(root, base, parent, assets, dest):
         assert report["first_iteration"] == 1551 and not report["entry_applied"]
         results[name] = report
         write(dest / "stages.json", results)
+        if name == "target_scale_probe":
+            import torch
+            from evaluate import evaluate
+
+            torch.set_num_threads(1)
+            probe = evaluate(root, dest / name / "ppo/exported/policy.pt", "dev", "v5")
+            write(dest / "probe_dev.json", probe)
+            failed = [k for k, v in probe["results"].items() if not v["success"]]
+            if failed:
+                write(dest / "paused.json", dict(stage=name, reason="early_termination", clips=failed))
+                break
         print("Passed", name, report["last_checkpoint"], sensor, flush=True)
         if (dest / "paused.json").exists():
             break
