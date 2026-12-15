@@ -52,6 +52,7 @@ class Planner:
     def __init__(self, actor, it, data, tasks, first, parent=None, verify=True, static=False):
         self.actor, self.it, self.first, self.parent, self.verify = actor, it, first, parent, verify
         self.tap = Trace()
+        self.ref = schedule(data)[0]
         self.actual = []
         self.plans = []
         self.expected = {}

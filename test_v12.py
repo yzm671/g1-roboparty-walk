@@ -1,10 +1,28 @@
 import unittest
+from unittest.mock import patch
 import numpy as np
 from v9_eval import Trace
 from v12_timing import brake_weight, choose, transfer_stats, motion_bounds
+from v12_plan import Planner
+from v9_eval import describe
 
 
 class TestTiming(unittest.TestCase):
+    @patch("v12_plan.Window")
+    @patch("v12_plan.schedule")
+    def test_describe_matches_original_frame(self, schedule, window):
+        e = dict(start=30, end=37, k=33, begin=17, stop=34, swing=0, x=-0.1)
+        ref = np.zeros((201, 3))
+        ref[30:38, :2] = [-0.1, -0.12]
+        schedule.return_value = (ref, [e])
+        p = Planner(None, None, {}, [e], 10)
+        p.actual = ref[11:201, :2].tolist()
+        p.tap.rows = [([0.0, 30.0], [0.0, 0.0])] * 1900
+        p.tap.touch = [False] * 1900
+        r = describe(e, p, p.tap, 10, [])
+        self.assertEqual(r["rms_cm"], 0)
+        self.assertEqual(r["consecutive"], 8)
+
     def test_brake(self):
         self.assertEqual(brake_weight(0.015, 0.5, False, True), 0.0)
         self.assertEqual(brake_weight(0.06, -0.4, False, True), 0.0)
