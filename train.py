@@ -31,6 +31,7 @@ cli.add_argument("--v5", action="store_true")
 cli.add_argument("--v6-arm", choices=["A", "B"], help="Resume native V5 weights with paired stance costs")
 cli.add_argument("--v6b-arm", choices=["A", "B"], help="Resume A1550 to test the first two loaded intervals")
 cli.add_argument("--physics-slip", action="store_true", help="V7 integral on the A1550 configuration")
+cli.add_argument("--crossing", action="store_true", help="V8 crossover curriculum from A1550")
 cli.add_argument("--native-probe", action="store_true", help="CPU transition parity check, no PPO")
 cli.add_argument("--review", action="store_true")
 cli.add_argument("--bank", type=Path, help="Independent motion bank with its own manifest")
@@ -211,6 +212,9 @@ event_order = (
 
 assert sha(asset_path) == manifest["urdf_sha256"]
 assert not (opt.v6_arm and opt.v6b_arm)
+if opt.crossing:
+    assert opt.v6b_arm == "A" and not opt.physics_slip and not opt.native_probe
+    assert opt.iterations >= 3 and opt.num_envs >= 65
 if opt.physics_slip or opt.native_probe:
     assert opt.v6b_arm == "A"
     assert not opt.native_probe or (not opt.physics_slip and opt.device == "cpu")
@@ -226,7 +230,8 @@ assert opt.contact_replay or not opt.v5 or (
     and opt.slip == "pressure"
     and (not opt.review or opt.turn_dev)
 )
-configure(cfg, opt.slip, v5=opt.v5, v6_arm=("entry_" + opt.v6b_arm if opt.v6b_arm else opt.v6_arm))
+configure(cfg, opt.slip, v5=opt.v5, v6_arm=("entry_" + opt.v6b_arm if opt.v6b_arm else opt.v6_arm),
+          crossing_updates=opt.iterations if opt.crossing else None)
 cfg.observations.policy.enable_corruption = True
 if opt.contact_replay:
     assert opt.v5 and opt.device == "cpu" and not opt.v6_arm and not opt.review
@@ -371,7 +376,7 @@ def interface_check(world, obs, motion):
                 assert not motion.entry.prev[0].any() and not motion.entry.pending[0].any()
                 report["entry_reset_checked"] = True
             report["stance_reset_checked"] = True
-            assert motion.time_steps[0].item() % FRAMES <= FRAMES - 26
+            assert motion.time_steps[0].item() % FRAMES <= FRAMES - (6 if opt.crossing else 26)
             assert torch.isfinite(reward).all()
             report["clip_terminal_checked"] = True
             env.reset()
@@ -423,6 +428,13 @@ try:
         runner = play.create_rsl_rl_runner(env, agent, log_dir=str(folder))
         (out / "agent.json").write_text(json.dumps(runner.cfg, indent=2, default=str) + "\n")
         warm_start(runner, env.get_observations())
+        if opt.crossing:
+            from v8 import STEPS
+
+            assert runner.cfg["num_steps_per_env"] == STEPS
+            assert "crossing" in world.reward_manager.active_terms
+            motion.crossing.steps = 0
+            motion.crossing.stats.zero_()
         print("Initial checks", json.dumps(report), flush=True)
         if opt.review:
             from monitor import train_with_reviews
@@ -449,6 +461,8 @@ try:
             progress = {int(state["step"]) for state in runner.alg.optimizer.state.values()}
             assert progress == {expected_steps}, (progress, expected_steps)
             report.update(updates_completed=count, optimizer_steps_after=expected_steps)
+            if opt.crossing:
+                report["crossing"] = motion.crossing.report()
         if opt.review:
             checkpoint = folder / review["best"]["checkpoint"]
         runner.load(str(checkpoint), map_location=opt.device)

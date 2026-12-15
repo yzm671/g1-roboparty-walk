@@ -39,6 +39,15 @@ class ClipCommand(MotionCommand):
             tensor = getattr(self.motion, field)
             setattr(self.motion, field, tensor[:, self.body_indexes].contiguous())
         self.motion._body_indexes = slice(None)
+        self.crossing = None
+        term = getattr(env.cfg.rewards, "crossing", None)
+        if term is not None:
+            from v8 import Curriculum, spacing
+
+            left, right = [cfg.body_names.index(s + "_ankle_roll_link") for s in ("left", "right")]
+            pos = self.motion._body_pos_w
+            xy = spacing(pos[:, left], pos[:, right], self.motion.root_body_quat_w)
+            self.crossing = Curriculum(xy, term.params["updates"])
 
     def _adaptive_sampling(self, env_ids):
         # Stratify the initial reset, then replay the original gait in an extra 5% of draws.
@@ -47,13 +56,16 @@ class ClipCommand(MotionCommand):
             self.entry.reset(env_ids)
         n = len(env_ids)
         clips = torch.randint(self.clips, (n,), device=self.device)
-        if self.first_batch and n == self.num_envs:
+        initial = self.first_batch and n == self.num_envs
+        if initial:
             clips = torch.randperm(n, device=self.device) % self.clips
             self.first_batch = False
         else:
             clips[torch.rand(n, device=self.device) < 0.05] = 0
         phase = torch.randint(FRAMES - 25, (n,), device=self.device)
         phase[torch.rand(n, device=self.device) < 0.4] = 0
+        if self.crossing is not None:
+            clips, phase = self.crossing.sample(clips, phase, initial)
         self.time_steps[env_ids] = clips * FRAMES + phase
         self.fresh[env_ids] = True
         self.sample_counts.scatter_add_(0, clips, torch.ones_like(clips))
@@ -257,7 +269,7 @@ def verify_soles(env, motion):
     return [model.shape_label[int(i)].split("/")[-1] for i in indices[:8]]
 
 
-def configure(cfg, slip, v5=False, v6_arm=None):
+def configure(cfg, slip, v5=False, v6_arm=None, crossing_updates=None):
     cfg.scene.contact_forces.sensor_shape_prim_expr = [
         r"/World/envs/env_[0-9]+/Robot/Geometry/.*/(left|right)_ankle_roll_link/sphere(_[123])?"
     ]
@@ -277,3 +289,7 @@ def configure(cfg, slip, v5=False, v6_arm=None):
         slip = v6_arm or "v5"
     cfg.rewards.pelvis_trajectory = RewardTermCfg(func=tracking_v5 if v5 else track_reward, weight=1.0)
     cfg.rewards.foot_slide = RewardTermCfg(func=foot_slide, weight=-0.15, params={"mode": slip})
+    if crossing_updates is not None:
+        from v8 import crossover
+
+        cfg.rewards.crossing = RewardTermCfg(func=crossover, weight=1.0, params={"updates": crossing_updates})
