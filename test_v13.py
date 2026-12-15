@@ -2,9 +2,16 @@ import unittest
 import numpy as np
 from v13_audit import rotate, angle
 from v13_control import cutoff, support_yaw
+from v13_balance import polygon_gap
 
 
 class TestAxes(unittest.TestCase):
+    def test_polygon(self):
+        pts = np.array([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]])
+        self.assertEqual(polygon_gap([0.5, 0.5], pts), 0.0)
+        self.assertAlmostEqual(polygon_gap([1.3, 1.4], pts), 0.5)
+        self.assertAlmostEqual(polygon_gap([1.2, 0.5], pts), 0.2)
+
     def test_support(self):
         np.testing.assert_array_equal(
             support_yaw(type("Model", (), {"nv": 35}), None, [0, 1], [0, 19], None, 50.0), np.zeros(29)
