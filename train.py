@@ -30,6 +30,8 @@ cli.add_argument(
 cli.add_argument("--v5", action="store_true")
 cli.add_argument("--v6-arm", choices=["A", "B"], help="Resume native V5 weights with paired stance costs")
 cli.add_argument("--v6b-arm", choices=["A", "B"], help="Resume A1550 to test the first two loaded intervals")
+cli.add_argument("--physics-slip", action="store_true", help="V7 integral on the A1550 configuration")
+cli.add_argument("--native-probe", action="store_true", help="CPU transition parity check, no PPO")
 cli.add_argument("--review", action="store_true")
 cli.add_argument("--bank", type=Path, help="Independent motion bank with its own manifest")
 cli.add_argument("--turn-dev", type=Path, help="Frozen development references for the paired turn experiment")
@@ -209,6 +211,9 @@ event_order = (
 
 assert sha(asset_path) == manifest["urdf_sha256"]
 assert not (opt.v6_arm and opt.v6b_arm)
+if opt.physics_slip or opt.native_probe:
+    assert opt.v6b_arm == "A"
+    assert not opt.native_probe or (not opt.physics_slip and opt.device == "cpu")
 native = opt.v6b_arm or opt.v6_arm
 assert not native or opt.v5
 if opt.v6b_arm:
@@ -355,6 +360,11 @@ def interface_check(world, obs, motion):
         motion.refresh_body_reference()
         with torch.inference_mode():
             _, reward, done, _ = env.step(torch.zeros(opt.num_envs, 29))
+            if opt.physics_slip or opt.native_probe:
+                data = motion.robot.data
+                np.savez(out / "transition.npz", q=data.joint_pos.torch.cpu().numpy(),
+                         dq=data.joint_vel.torch.cpu().numpy(), pos=data.body_pos_w.torch.cpu().numpy(),
+                         done=done.cpu().numpy(), phase=motion.time_steps.cpu().numpy())
             assert done[0] and motion.ended_count.item() >= 1
             assert not motion.stance.count[0].any() and not motion.stance.path[0].any()
             if opt.v6b_arm:
@@ -376,6 +386,11 @@ try:
         world = env.unwrapped
         motion = world.command_manager.get_term("motion")
         report["sole_sensor_names"] = verify_soles(world, motion)
+        if opt.physics_slip or opt.native_probe:
+            report["folded_before"] = bool(world._physics_handles_decimation)
+        if opt.physics_slip:
+            from physics_slip import install
+            install(world, motion)
         if opt.contact_replay:
             from audit_contact_newton import run_replay
 
@@ -384,6 +399,9 @@ try:
             print("Contact replay complete", flush=True)
             raise SystemExit(0)
         interface_check(world, env.get_observations(), motion)
+        if opt.native_probe:
+            report["native_probe"] = True
+            raise SystemExit(0)
         if opt.sensor_layout:
             assert opt.device == "cpu"
             from isaaclab_newton.physics import NewtonManager
@@ -412,7 +430,7 @@ try:
             review = train_with_reviews(
                 runner, root, out, opt.iterations, turn_dev=opt.turn_dev, v5=opt.v5,
                 entry_stats=motion.entry,
-                guard_arm=opt.v6b_arm if opt.device.startswith("cuda") else None,
+                guard_arm=("V7" if opt.physics_slip else opt.v6b_arm) if opt.device.startswith("cuda") else None,
             )
             report.update(stop_reason=review["stop"], best=review["best"])
         else:
@@ -506,6 +524,8 @@ try:
             assert 0 < entry["total"] <= entry["charged_intervals"] <= 2 * entry["starts"]
             assert entry["qualified"] == stances and entry["loaded"] == loads
             report.update(entry=entry, entry_applied=opt.v6b_arm == "B")
+        if opt.physics_slip:
+            report["physics_slip"] = motion.integral.report()
         report["passed"] = True
         print(json.dumps(report), flush=True)
 except Exception as exc:

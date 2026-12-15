@@ -215,6 +215,9 @@ def foot_slide(env, mode):
     if mode in ("v5", "A", "B", "entry_A", "entry_B"):
         cost, excess = support_cost(distance, m.stance.path)
         m.v5_stats[2].add_((excess > 0).sum())
+        if getattr(m, "integral", None) is not None:
+            assert mode == "entry_A"
+            return m.integral.finish(total, speed, distance, excess)
         if mode in ("entry_A", "entry_B"):
             from touchdown import paired
 
