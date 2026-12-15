@@ -109,13 +109,32 @@ class Retarget:
         height_delta = []
         min_z = []
         collisions = []
+        prior_contacts = []
+        original_pairs = set()
+        corrected_pairs = set()
+        floor = m.geom("floor").id
+
+        def self_contacts():
+            return {
+                tuple(sorted(m.body(m.geom_bodyid[g]).name for g in c.geom))
+                for c in d.contact
+                if floor not in c.geom
+            }
+
         for k, offset in enumerate(delta):
             d.qpos[:] = self.q[k]
             mj.mj_fwdPosition(m, d)
+            if contacts := self_contacts():
+                prior_contacts.append(k)
+                original_pairs.update(contacts)
             goals = d.xpos[self.feet].copy()
             original_z = d.geom_xpos[self.ids, 2] - m.geom_size[self.ids, 0]
             rotation = R.from_matrix(d.xmat[self.feet].reshape(-1, 3, 3))
             if np.linalg.norm(offset) == 0:
+                if contacts:
+                    collisions.append(k)
+                    corrected_pairs.update(contacts)
+                min_z.append(original_z.min())
                 continue
             d.qpos[:2] += offset
             for step in range(36):
@@ -135,18 +154,29 @@ class Retarget:
                 d.qpos[2] += np.clip(update[0], -0.008, 0.008)
                 d.qpos[np.array(self.legs) + 1] += np.clip(update[1:], -0.12, 0.12)
                 d.qpos[7:] = np.clip(d.qpos[7:], self.lo, self.hi)
+            # Joint limits can change sole roll. Remove any resulting
+            # penetration by the minimum vertical translation of the pose.
+            bottom = (d.geom_xpos[self.ids, 2] - m.geom_size[self.ids, 0]).min()
+            if bottom < 0:
+                d.qpos[2] -= bottom
+                mj.mj_fwdPosition(m, d)
+                diff = goals - d.xpos[self.feet]
             q[k] = d.qpos
             errors.append(np.linalg.norm(diff, axis=1).max())
             angles.append(np.linalg.norm(dr, axis=1).max())
             z = d.geom_xpos[self.ids, 2] - m.geom_size[self.ids, 0]
             height_delta.append(abs(z - original_z).max())
             min_z.append(z.min())
-            if any(m.geom("floor").id not in c.geom for c in d.contact):
+            if contacts := self_contacts():
                 collisions.append(k)
+                corrected_pairs.update(contacts)
         return q, dict(
             fk_mm=float(1000 * max(errors, default=0.0)),
             angle_deg=float(np.rad2deg(max(angles, default=0.0))),
             collisions=collisions,
+            original_contacts=prior_contacts,
+            original_pairs=sorted(original_pairs),
+            corrected_pairs=sorted(corrected_pairs),
             sole_delta_mm=float(1000 * max(height_delta, default=0.0)),
             min_clearance_mm=float(1000 * min(min_z, default=0.0)),
         )

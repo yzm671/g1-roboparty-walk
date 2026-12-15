@@ -4,9 +4,23 @@ from v13_audit import rotate, angle
 from v13_control import cutoff, support_yaw
 from v13_balance import polygon_gap
 from v13_retarget import project, smooth_shift
+from v13_command import features
 
 
 class TestAxes(unittest.TestCase):
+    def test_features(self):
+        q = np.zeros((201, 36))
+        q[10, 7] = 0.01
+        q[10, 0] = 0.03
+        v = np.zeros_like(q)
+        v[10, 1] = 0.2
+        o = features(q, v, list(range(7, 36)), 10, np.pi / 2)
+        np.testing.assert_allclose(o[151:157], [0.0, -0.1, 0.0, 0.0, 0.2, 0.0], atol=1e-6)
+        np.testing.assert_array_equal(o[58:151], 0)
+        self.assertAlmostEqual(o[0], 0.01)
+        self.assertAlmostEqual(o[167], -0.2)
+        self.assertTrue(np.isfinite(features(q, v, list(range(7, 36)), 200, 0.1)).all())
+
     def test_fixed_endpoints(self):
         c = np.zeros((40, 2))
         c[10:30, 1] = 1.0
