@@ -6,9 +6,17 @@ from v11_entry import FACTORS, design, mix, heading
 from v11_transfer import demand, support
 from v11_release import split_slip
 from v11_phase import phases
+from v11_forefoot import ankle_step
 
 
 class TestTransfer(unittest.TestCase):
+    def test_only_raise(self):
+        for jac in [-0.12, 0.12]:
+            self.assertAlmostEqual(ankle_step(jac, 0.012) * jac, 0.012)
+            self.assertAlmostEqual(abs(ankle_step(jac, 0.12)), 0.22)
+            self.assertEqual(ankle_step(jac, -0.01), 0)
+        self.assertEqual(ankle_step(0.0, 0.1), 0)
+
     def test_phase_uses_reference(self):
         e = dict(begin=20, stop=26, start=23, k=27)
         s = np.zeros(40)
