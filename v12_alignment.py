@@ -26,6 +26,28 @@ def alignment(xy, e):
     )
 
 
+def support_by_interval(rows, intervals):
+    force = np.array([v[0] for v in rows])
+    result = []
+    # Integrate between first and last valid 50 Hz sample, excluding entry motion.
+    for a, b in intervals:
+        f = force[10 * a : 10 * b]
+        assert len(f) == (b - a) * 10
+        left, right = (f >= 20).T
+        result.append(
+            dict(
+                start=a,
+                end=b,
+                left_ms=int(2 * (left & ~right).sum()),
+                right_ms=int(2 * (right & ~left).sum()),
+                double_ms=int(2 * (left & right).sum()),
+                neither_ms=int(2 * (~left & ~right).sum()),
+                zero_force_ms=int(2 * (f.sum(1) == 0).sum()),
+            )
+        )
+    return result
+
+
 def main(root, out, review):
     assert (review / "exit").read_text().strip() == "0"
     comp = setup(root, out, "alignment")
@@ -61,6 +83,7 @@ def main(root, out, review):
             for n, e in zip(row["counts"], events):
                 if e:
                     assert max((b - a + 1 for a, b in e["intervals"]), default=0) == n
+                    e["support"] = support_by_interval(ctrl.tap.rows, e["intervals"])
             info[name][key] = dict(events=events, spacing=np.round(ctrl.actual, 6).tolist())
             output[key] = ctrl.frames
             print(name, key, events[-1], flush=True)

@@ -6,11 +6,21 @@ from v12_timing import brake_weight, choose, transfer_stats, motion_bounds
 from v12_plan import Planner
 from v12_joint import choose_full
 from v12_review import recheck
-from v12_alignment import alignment
+from v12_alignment import alignment, support_by_interval
 from v9_eval import describe
 
 
 class TestTiming(unittest.TestCase):
+    def test_interval_contacts(self):
+        rows = (
+            [([0.0, 0.0], None)] * 10
+            + [([20.0, 0.0], None)] * 6
+            + [([0.0, 19.0], None)] * 2
+            + [([0.0, 0.0], None)] * 2
+        )
+        r = support_by_interval(rows, [[1, 2]])[0]
+        self.assertEqual([r["left_ms"], r["neither_ms"], r["zero_force_ms"]], [12, 8, 4])
+
     def test_phase_alignment(self):
         x = np.zeros((20, 2))
         x[7:12] = [0.1, -0.12]
