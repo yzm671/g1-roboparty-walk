@@ -4,9 +4,21 @@ import numpy as np
 from scipy.spatial.transform import Rotation as R
 from v11_entry import FACTORS, design, mix, heading
 from v11_transfer import demand, support
+from v11_release import split_slip
 
 
 class TestTransfer(unittest.TestCase):
+    def test_load_on_arrival(self):
+        f = np.full((20, 2), 20.0)
+        f[:5, 1] = 0
+        v = (f >= 20).astype(float)
+        row = split_slip(f, v, [False, True], 1)
+        self.assertAlmostEqual(row["swing_cm"], 3.0)
+        self.assertAlmostEqual(row["double_cm"], 3.0)
+        self.assertAlmostEqual(row["after_touch_cm"], 1.0)
+        self.assertAlmostEqual(row["already_loaded_cm"], 2.0)
+        self.assertEqual(row["ms_under_load"], 30)
+
     def test_axis_and_cap(self):
         v = np.array([0.0, 0.0, 2.0])
         goal = np.array([-2.0, 1.0])
