@@ -1,9 +1,20 @@
 import unittest
 import numpy as np
 from v13_audit import rotate, angle
+from v13_control import cutoff, support_yaw
 
 
 class TestAxes(unittest.TestCase):
+    def test_support(self):
+        np.testing.assert_array_equal(
+            support_yaw(type("Model", (), {"nv": 35}), None, [0, 1], [0, 19], None, 50.0), np.zeros(29)
+        )
+
+    def test_phase_cutoff(self):
+        e = dict(stop=176, k=182)
+        self.assertEqual(cutoff(e, False), 176)
+        self.assertEqual(cutoff(e, True), 183)
+
     def test_axes(self):
         v = np.array([[1.0, 0.0], [0.0, 1.0]])
         np.testing.assert_allclose(

@@ -61,7 +61,7 @@ def can_guide(loads, s):
     return loads[s] < 20 <= loads[1 - s]
 
 
-def assistance(m, d, feet, ref, t, e, mode, it, loads):
+def assistance(m, d, feet, ref, t, e, mode, it, loads, *, world=None):
     # At time t use the latest post-physics state. No pose reset, extra ground
     # forces or control frequency changes. The PD actuator limits still apply.
     a, b = e["begin"], e["stop"]
@@ -84,6 +84,10 @@ def assistance(m, d, feet, ref, t, e, mode, it, loads):
     rate = np.cross(frame @ d.qvel[3:6], axis)
     yaw_rate = (axis[0] * rate[1] - axis[1] * rate[0]) / max(1.0e-8, axis[:2] @ axis[:2])
     v[:2] += yaw_rate * np.array([-p[1], p[0]])
+    if world is not None:
+        # A world-frame difference already contains the reference rotation.
+        p = sign * world[t]
+        v = sign * (world[t + 1] - world[t]) * 50
     torque = np.zeros(m.nv)
     if mode in ("guide", "both") or (mode == "free" and can_guide(loads, s)):
         force = clip_norm(750 * (p - diff)[:2] + 38 * (v - vel)[:2], 85.0)

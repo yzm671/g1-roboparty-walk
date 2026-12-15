@@ -139,6 +139,9 @@ class Window:
                 new[j] += increment / float(self.scales[j])
         return new
 
+    def guide(self, profile, m, d, feet, loads, k):
+        return residual(OPTIONS[profile.option], m, d, feet, loads, self.it, self.ref, self.e, k)
+
     def action(self, profile, m, d, floor, feet, k, act, previous=None):
         e = self.e
         loads = contacts(m, d, floor, feet)[0]
@@ -151,7 +154,7 @@ class Window:
                 cap = self.limits / self.scales
                 return act + np.clip(cmd, -cap, cap).astype(np.float32)
             return base
-        u = residual(OPTIONS[profile.option], m, d, feet, loads, self.it, self.ref, e, k)
+        u = self.guide(profile, m, d, feet, loads, k)
         base = act + u.astype(np.float32)
         if profile.clear == "none":
             return base
