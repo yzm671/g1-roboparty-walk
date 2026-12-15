@@ -9,12 +9,12 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 from contact_metrics import segments
 from quality import metrics
-from v4_bank import FIXED, digest, distinct, read, write
+from v4_bank import FIXED, digest, read, write
 from v6b_run import V5, PROFILE
 from v8_audit import model, bank_data
 from v9_support import schedule
 from v14_repair import Repair, reflect
-from v14_windows import split, turns, WINDOWS
+from v14_windows import disjoint, split, turns, WINDOWS
 
 EXTRA = ("train_extra_02", "train_extra_12", "train_extra_16", "train_extra_18", "train_extra_19")
 MIRROR = (
@@ -111,14 +111,15 @@ def additions(root, mine, occupied):
     ]
     assert [s["name"] for s in current["entries"]] == [w[0] for w in WINDOWS]
     for row in current["entries"]:
-        if row["split"] == "train" and len(row["centers"]) >= 2:
+        # The first take requires over 130 mm sole displacement to resolve a deep hip contact.
+        if row["name"] != "train_chain_00" and row["split"] == "train" and len(row["centers"]) >= 2:
             eligible.append((current["directory"], row["name"], row["sha256"]))
     for directory, name, checksum in eligible:
         path = root / "data" / directory / "refs" / (name + ".npz")
         assert path.parents[1].parent == root / "data" and digest(path) == checksum
         row = read(path.with_suffix(".json"))
         assert row["name"] == name and row["ik_warmup_frames"] == 60 and row["end"] == row["start"] + 120
-        distinct(row, occupied)
+        disjoint(row, occupied)
         assert any(
             s.get("split") == "train" and s["source"] == row["source"] and s.get("sha256") == row["sha256"]
             for s in occupied
@@ -156,6 +157,12 @@ def build(root, dest, assets, mine):
         q = reflect(r.q, r.names) if mirror else r.q
         out, before = r.repair(q)
         y = convert(out, r.names) if before["pairs"] or mirror else x
+        # Recover the source support height after pelvis articulation. No XY translation.
+        dz = sole(x)[..., 2].min((1, 2)) - sole(y)[..., 2].min((1, 2))
+        if np.max(abs(dz)) > 1e-6:
+            assert np.max(abs(dz)) < 0.005, (name, np.max(abs(dz)))
+            out[:, 2] += dz
+            y = convert(out, r.names)
         for k in FIXED:
             np.testing.assert_array_equal(y[k], old[k])
         for k in y.keys() - FIXED:
@@ -163,7 +170,7 @@ def build(root, dest, assets, mine):
             assert np.isfinite(y[k]).all()
         np.testing.assert_allclose(np.linalg.norm(y["body_quat_w"], axis=2), 1.0, atol=1e-5)
         check = Repair(m, y)
-        np.testing.assert_allclose(check.q[:, :3], q[:, :3], atol=1e-6)
+        np.testing.assert_allclose(check.q[:, :2], q[:, :2], atol=1e-6)
         err = float(np.maximum(check.lo - check.q[:, 7:], check.q[:, 7:] - check.hi).max())
         assert err < 1e-5
         after = check.audit(check.q)

@@ -121,10 +121,10 @@ class Repair(Retarget):
             return q, before
         out = q.copy()
         self.repair_lower(out)
-        # Search in shoulder abduction only. This separates even deeply crossed
-        # wrists where a local contact normal can point into the torso.
+        # Shoulder abduction separates crossed wrists. If abduction creates
+        # additional contacts, revert it and project on the full arm Jacobian.
         bias = np.zeros((201, 2))
-        for _ in range(24):
+        for _ in range(7):
             inc = np.zeros_like(bias)
             for k, row in enumerate(samples(out)):
                 for c in self.contacts(row):
@@ -132,10 +132,24 @@ class Repair(Retarget):
                         for i in {k // 2, (k + 1) // 2}:
                             inc[i, side] = max(inc[i, side], np.clip(0.012 - 2 * c.dist, 0.012, 0.055))
             if not inc.any():
-                break
+                return out, before
             bias = envelope(bias + inc)
+            if bias.max() > 0.14:
+                break
             out[:, self.arms] = q[:, self.arms] + bias * [1, -1]
             out[:, 7:] = np.clip(out[:, 7:], self.lo, self.hi)
-        else:
-            raise ValueError(self.audit(out))
-        return out, before
+        out[:, 22:] = q[:, 22:]
+        for _ in range(30):
+            delta = np.zeros((201, 14))
+            for k, row in enumerate(samples(out)):
+                for c in sorted(self.contacts(row), key=lambda c: c.dist):
+                    assert self.arm_ids(c)
+                    g = self.normal(c)[21:]
+                    for i in {k // 2, (k + 1) // 2}:
+                        gap = max(0.0, 0.002 - c.dist - g @ delta[i])
+                        delta[i] += g * gap / max(g @ g, 1.0e-7)
+            if not delta.any():
+                return out, before
+            out[:, 22:] += gaussian_filter1d(np.clip(delta, -0.12, 0.12), 2.0, axis=0, mode="nearest")
+            out[:, 7:] = np.clip(out[:, 7:], self.lo, self.hi)
+        raise ValueError(self.audit(out))
