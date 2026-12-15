@@ -4,6 +4,30 @@ from v10_plan import landing, windows, select, OPTIONS
 
 
 class TestLanding(unittest.TestCase):
+    def test_sequence(self):
+        from v10_sequence import keep_prefix, choose
+
+        base = dict(
+            path=[0],
+            successes=0,
+            merit=90.0,
+            all_cm=72.0,
+            short_cm=21.0,
+            self_samples=10,
+            end_cm=15.0,
+            root_cm=22.0,
+            rms_cm=41.0,
+            peak_cm=3.0,
+            peak50_cm=5.0,
+            entry_cm=2.5,
+        )
+        high = dict(base, path=[1], successes=1, merit=3.0, peak_cm=4.0)
+        clean = dict(base, path=[2], successes=1, merit=5.0, peak_cm=2.8)
+        rows = [base, high, clean, dict(base, path=[3], merit=1.0)]
+        self.assertEqual(keep_prefix(rows, 3), [0, 1, 3])
+        self.assertEqual(choose(rows), (2, [0, 2, 3]))
+        self.assertEqual(choose(rows[:2]), (0, [0]))
+
     def test_window(self):
         task = dict(start=166, begin=151, stop=176, end=195)
         self.assertEqual(windows([task], 0, 201)[151][1], 201)

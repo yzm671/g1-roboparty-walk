@@ -74,7 +74,7 @@ def residual(option, m, d, feet, loads, it, ref, event, t):
     if t < event["stop"]:
         return scale * assistance(m, d, feet, ref, t, event, mode, it, loads)
     v = np.zeros(29)
-    if damp:
+    if damp and t < event["stop"] + TAIL:
         for j, bid in enumerate(feet):
             if loads[j] < 20:
                 v += brake(m, d, bid, j, it)
@@ -208,6 +208,7 @@ class LandingPlan:
             consecutive=max((int(q - p) for p, q in segments(aligned)), default=0),
         )
         r["cost"] = objective(r)
+        self.segment = last, tap, errors
         return r, state
 
     def __call__(self, k, m, d, floor, feet, act, observe, advance, terminate):
