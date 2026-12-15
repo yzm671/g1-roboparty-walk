@@ -5,9 +5,16 @@ from scipy.spatial.transform import Rotation as R
 from v11_entry import FACTORS, design, mix, heading
 from v11_transfer import demand, support
 from v11_release import split_slip
+from v11_phase import phases
 
 
 class TestTransfer(unittest.TestCase):
+    def test_phase_uses_reference(self):
+        e = dict(begin=20, stop=26, start=23, k=27)
+        s = np.zeros(40)
+        s[20:26] = [1.1, 1.4, 2.0, 1.0, 0.8, 0.4]
+        self.assertEqual(phases(s, e), [3, 20, 22, 24, 26, 32])
+
     def test_load_on_arrival(self):
         f = np.full((20, 2), 20.0)
         f[:5, 1] = 0
