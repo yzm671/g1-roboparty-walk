@@ -152,7 +152,7 @@ def diagnose(root, prior, dest):
     ] + [
         (
             x + "1600",
-            prior / x / "ppo/exported/policy.pt",
+            prior / x / "reviews/1600/policy.pt",
             prior / ("final/V6B_" + x + "_1600_test.json"),
             prior / x / "reviews/1600/results.json",
         )
