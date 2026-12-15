@@ -1,4 +1,4 @@
-"""One registered pilot, capped at twelve updates from the original A1550 snapshot."""
+"""Two updates per stage. Stop on any original walk or completion regression."""
 
 import os
 from pathlib import Path
@@ -8,7 +8,7 @@ import sys
 from paired_walk import HERE
 from v4_bank import read, write, digest
 from v4_preflight import verify_runtime, pick
-from v14_cpu import CPU, GPU, PIN, command, inputs, replay, verified
+from v14_cpu import CPU, GPU, PIN, command, inputs, regression, replay, verified
 
 
 def evidence(root, base, parent, assets, cpu):
@@ -64,7 +64,7 @@ def prepare(root, base, parent, assets, cpu, dest, checkout):
     ]
     meta = dict(
         task_name="G1 V14 repaired motion pilot",
-        purpose="A1550 native restore. 128x6 smoke then independent 512x12 pilot only. No formal training.",
+        purpose="A1550 native restore. 128x2 smoke, regression gate, independent 512x2 pilot only. No formal training.",
         git_commit=commit,
         upstream_commit=gate["upstream"],
         gpu_indices=[index],
@@ -107,17 +107,24 @@ def gpu(root, base, parent, assets, cpu, dest):
         results[stage[0]] = row
         write(dest / "stages.json", results)
         print("Verified", stage[0], row["last_checkpoint"], flush=True)
+        reason = regression(dest, stage)
+        if reason:
+            write(dest / "paused.json", dict(stage=stage[0], **reason))
+            print("Regression gate stopped the run", reason, flush=True)
+            break
 
 
 def final(root, base, parent, assets, cpu, dest):
     assert not os.environ["CUDA_VISIBLE_DEVICES"] and read(dest / "exit_code") == 0
     build, files, _ = evidence(root, base, parent, assets, cpu)
-    report = verified(dest, assets, files, "cuda:0", GPU[-1])
-    assert report == read(dest / "stages.json")["pilot"]
+    stages = read(dest / "stages.json")
+    stage = GPU[-1] if "pilot" in stages else GPU[0]
+    report = verified(dest, assets, files, "cuda:0", stage)
+    assert report == stages[stage[0]]
     ref = read(cpu / "baseline.json")
     assert digest(cpu / "baseline.json") == read(dest / "preflight.json")["reference"]
-    pilot = replay(root, assets, build, dest / "pilot/ppo/exported/policy.pt")
-    write(dest / "pilot_eval.json", pilot)
+    pilot = replay(root, assets, build, dest / stage[0] / "ppo/exported/policy.pt")
+    write(dest / (stage[0] + "_eval.json"), pilot)
     assert list(ref["diagnostic"]) == list(pilot["diagnostic"])
     paired = [
         name for name, r in ref["diagnostic"].items() if r["success"] and pilot["diagnostic"][name]["success"]
@@ -135,9 +142,10 @@ def final(root, base, parent, assets, cpu, dest):
 
     comparison = dict(
         A1550=summary(ref),
-        pilot=summary(pilot),
+        evaluated_stage=stage[0],
+        candidate=summary(pilot),
         paired=paired,
-        original_dev_stop=pilot["pause"],
+        stopped_by=regression(dest, stage),
         formal=False,
         checkpoint=report["last_checkpoint"],
     )

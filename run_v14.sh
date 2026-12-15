@@ -61,7 +61,8 @@ flock -n 9 || { echo 'A V14 registration is active.'; exit 1; }
 uuid=$(cat "$dest/gpu_uuid")
 cat "$dest/gpu_uuid"
 tail -1 "$dest/checked_inputs.log"
-echo "G1 V14. Restore A1550 independently for smoke 128 x 6 and pilot 512 x 12."
+echo "G1 V14. Restore A1550 independently for smoke 128 x 2 and pilot 512 x 2."
+echo "Stop if original walk fails or a development motion terminates early."
 echo "One GPU. No formal run or automatic extension. CPU regression after GPU release."
 echo "Run directory: $dest"
 echo 'Enter your own key only at the hidden trainreg prompt. Check the details before confirming.'

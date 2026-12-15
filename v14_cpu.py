@@ -9,8 +9,8 @@ from v4_bank import digest, read, write
 from v6b_run import PROFILE, V5, make_command, frozen
 
 PIN = read(HERE / "v14.json")
-CPU = ["smoke", "A", 128, 6, 4]
-GPU = [["gpu_smoke", "A", 128, 6, 0], ["pilot", "A", 512, 12, 0]]
+CPU = ["smoke", "A", 128, 2, 2]
+GPU = [["gpu_smoke", "A", 128, 2, 2], ["pilot", "A", 512, 2, 2]]
 
 
 def inputs(root, base, parent, assets, build):
@@ -50,7 +50,22 @@ def verified(dest, assets, files, device, stage):
     assert report["motion_sha256"] == PIN["train_sha256"] and report["clips"] == PIN["clips"]
     assert report["first_iteration"] == 1551 and report["optimizer_steps_before"] == 31020
     assert not report["entry_applied"] and "crossing" not in report and "physics_slip" not in report
+    if device == "cpu":
+        assert regression(dest, stage) is None, (
+            "CPU smoke regressed on the original walk or development clips"
+        )
     return report
+
+
+def regression(dest, stage):
+    from v8_run import probe_gate
+
+    folder = dest / stage[0] / "reviews" / str(PROFILE["resume_after"] + stage[3])
+    walk = read(folder / "results.json")
+    turns = read(folder / "turns.json")
+    if turns["summary"]["complete"] != 3:
+        return dict(reason="turn_termination")
+    return probe_gate(walk)
 
 
 def replay(root, assets, build, policy):

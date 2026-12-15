@@ -36,3 +36,25 @@ class Coverage(unittest.TestCase):
         self.assertEqual(transfers(xyz), [[17, 0, 1]])
         xyz[13:15, :, :, 2] = 0.02
         self.assertEqual(transfers(xyz), [])
+
+    def test_original_and_turn_gates(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from v4_bank import write
+        from v14_cpu import CPU, regression
+
+        with TemporaryDirectory() as temp:
+            dest = Path(temp)
+            d = dest / CPU[0] / "reviews" / "1552"
+            d.mkdir(parents=True)
+            rows = {name: dict(success=True) for name in ("original", "dev_00", "dev_01", "dev_02", "dev_03")}
+            rows["original"].update({"pass": True, "max_slip_cm": 1.87})
+            walk = dict(results=rows, limits={"max_slip_cm": 2})
+            write(d / "results.json", walk)
+            write(d / "turns.json", dict(summary=dict(complete=3)))
+            self.assertIsNone(regression(dest, CPU))
+            rows["original"].update({"pass": False, "max_slip_cm": 2.44})
+            write(d / "results.json", walk)
+            self.assertEqual(regression(dest, CPU)["reason"], "original_walk_regression")
+            write(d / "turns.json", dict(summary=dict(complete=2)))
+            self.assertEqual(regression(dest, CPU)["reason"], "turn_termination")
