@@ -3,6 +3,21 @@ from types import SimpleNamespace
 import numpy as np
 from scipy.spatial.transform import Rotation as R
 from v11_entry import FACTORS, design, mix, heading
+from v11_transfer import demand, support
+
+
+class TestTransfer(unittest.TestCase):
+    def test_axis_and_cap(self):
+        v = np.array([0.0, 0.0, 2.0])
+        goal = np.array([-2.0, 1.0])
+        np.testing.assert_array_equal(demand(v, goal, 0.0, "off", 30), np.zeros(2))
+        np.testing.assert_allclose(
+            demand(v, goal, np.pi / 2, "lateral", 30), [-0.16 * 30 * 9.81, 0], atol=1.0e-10
+        )
+        self.assertLessEqual(np.linalg.norm(demand(v, goal, 0, "both", 30)), 0.16 * 30 * 9.81 + 1.0e-10)
+
+    def test_unloaded(self):
+        np.testing.assert_array_equal(support(None, None, [1, 2], None, [13, 19], np.ones(2)), np.zeros(29))
 
 
 def state(yaw, shift):
