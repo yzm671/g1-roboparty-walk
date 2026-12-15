@@ -18,7 +18,22 @@ from v12_timing import Window, NATIVE, ARMS, PRIOR, ANKLE, choose, score
 
 
 def predict(
-    actor, m, d, floor, feet, act, observe, advance, terminate, first, begin, end, w, profile, previous
+    actor,
+    m,
+    d,
+    floor,
+    feet,
+    act,
+    observe,
+    advance,
+    terminate,
+    first,
+    begin,
+    end,
+    w,
+    profile,
+    previous,
+    capture=None,
 ):
     sim = mj.MjData(m)
     mj.mj_copyData(sim, m, d)
@@ -45,6 +60,8 @@ def predict(
         states.append(np.r_[sim.qpos, sim.qvel])
         xy.append(actual_spacing(m, sim, feet))
         errors.append(float(100 * np.linalg.norm(sim.qpos[:2] - w.root[min(200, k + 1), :2])))
+    if capture is not None:
+        capture.update(state=sim, last=last, tap=tap)
     return score(tap, begin, w, xy, errors, profile), states
 
 
