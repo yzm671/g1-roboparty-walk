@@ -5,9 +5,19 @@ from v13_control import cutoff, support_yaw
 from v13_balance import polygon_gap
 from v13_retarget import project, smooth_shift
 from v13_command import features
+from v13_check import demand
 
 
 class TestAxes(unittest.TestCase):
+    def test_com_force(self):
+        z = np.zeros(3)
+        p = np.array([0.1, 0.0, 0.7])
+        np.testing.assert_allclose(demand(30, p, p, z, z), [0.0, 0.0])
+        f = demand(30, p, z, z, z)
+        self.assertGreater(f[0], 0)
+        self.assertAlmostEqual(f[1], 0)
+        self.assertLessEqual(np.linalg.norm(demand(30, p, z, p, -p)), 30 * 0.16 * 9.81 + 1e-10)
+
     def test_features(self):
         q = np.zeros((201, 36))
         q[10, 7] = 0.01

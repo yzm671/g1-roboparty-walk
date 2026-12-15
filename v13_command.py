@@ -61,9 +61,9 @@ def correction(src, it):
         return f["delta"], cols
 
 
-def trial(root, components, correction_data, mask, seed=None):
+def trial(root, components, correction_data, mask, seed=None, cls=Controlled):
     actor, it = components[:2]
-    ctrl = Controlled(components, *mask)
+    ctrl = cls(components, *mask)
     if correction_data is not None:
         actor = Command(actor, ctrl, correction_data)
     result = simulate(
