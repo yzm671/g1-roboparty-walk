@@ -5,6 +5,20 @@ from v9_eval import contact_stats, summarize
 
 
 class SupportTest(unittest.TestCase):
+    def test_prediction_cost(self):
+        from v9_predict import rank
+
+        zeros = np.zeros(2)
+        loaded = np.zeros((10, 2), dtype=bool)
+
+        def score(slip):
+            return rank(zeros, zeros, zeros, zeros, loaded, np.array(slip), 1, np.zeros(29))
+
+        self.assertEqual(score([0.0, 0.0]), 0)
+        self.assertGreater(score([0.003, 0.0]), score([0.0, 0.003]))
+        loaded[4, 1] = True
+        self.assertAlmostEqual(score([0.0, 0.0]), 0.1)
+
     def test_load_gating(self):
         self.assertFalse(can_guide([20, 300], 0))
         self.assertFalse(can_guide([0, 0], 1))

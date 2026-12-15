@@ -88,8 +88,13 @@ def describe(task, ctrl, tap, first, ended):
     return row
 
 
-def replay(actor, it, xml, data, first, tasks, mode, full=False):
-    ctrl = Assist(actor, data, first, tasks, it, mode)
+def replay(actor, it, xml, data, first, tasks, mode, full=False, seed=None):
+    if mode == "predict":
+        from v9_predict import Predict
+
+        ctrl = Predict(actor, data, first, tasks, it)
+    else:
+        ctrl = Assist(actor, data, first, tasks, it, mode)
     tap = Trace()
 
     class End(Exception):
@@ -101,7 +106,9 @@ def replay(actor, it, xml, data, first, tasks, mode, full=False):
         return ctrl(x)
 
     try:
-        result = simulate(act, it, xml, pack(data, first), "v5", observer=ctrl.observe, substep_observer=tap)
+        result = simulate(
+            act, it, xml, pack(data, first), "v5", seed=seed, observer=ctrl.observe, substep_observer=tap
+        )
         ended = result["termination"]
     except End:
         assert ctrl.t == 200
@@ -112,6 +119,7 @@ def replay(actor, it, xml, data, first, tasks, mode, full=False):
     all_contacts = contact_stats(f, v, tap.touch, 0)
     return dict(
         mode=mode,
+        prediction=ctrl.report(tap, first) if mode == "predict" else None,
         first=first,
         steps=len(ctrl.actual),
         changes=int(np.count_nonzero(ctrl.changes)),
@@ -139,7 +147,7 @@ def summarize(rows):
     return out
 
 
-def training(root, assets, actor, out, it):
+def training(root, assets, actor, out, it, arms=ARMS):
     names, data, ref, table = bank_data(assets)
     runs = []
     for i, a, b, k, sign in table:
@@ -153,7 +161,7 @@ def training(root, assets, actor, out, it):
         e = matching[0]
         assert e["start"] == a and e["end"] == b
         print("Training event", names[i], a, e["swing"], e["behind"], flush=True)
-        for arm in ARMS:
+        for arm in arms:
             trial = replay(actor, it, model(root), sample, a - 20, [e], arm)
             trial["clip"] = names[i]
             runs.append(trial)
@@ -168,13 +176,13 @@ def training(root, assets, actor, out, it):
                     if p["mode"] == arm and p["events"][0]["task"]["behind"] == behind
                 ]
             )
-            for arm in ARMS
+            for arm in arms
         }
     write(out / "scores.json", summary)
     print(summary, flush=True)
 
 
-def development(root, actor, out, it):
+def development(root, actor, out, it, predict=False, seed=None):
     bank = root / "data/g1_multi_v2"
     refs = [r for r in read(bank / "manifest.json")["scenes"] if r["split"] == "dev"]
     original = root / "outputs/g1_walk_pilot/g1_walk_official_50hz.npz"
@@ -189,13 +197,16 @@ def development(root, actor, out, it):
         tasks = [e for e in schedule(data)[1] if e["behind"]]
         print("Fixed start", name, len(tasks), flush=True)
         trials = {}
-        for arm in ARMS if tasks else ("base", "both", "free"):
-            rec = replay(actor, it, model(root), data, 0, tasks, arm, True)
-            if not tasks or arm == "base":
+        choices = ("base", "predict") if predict else ARMS if tasks else ("base", "both", "free")
+        for arm in choices:
+            rec = replay(actor, it, model(root), data, 0, tasks, arm, True, seed)
+            if seed is None and (not tasks or arm == "base"):
                 assert not rec["changes"] and rec["result"] == frozen["results"][name]
+            if not tasks and arm != "base":
+                assert not rec["changes"] and rec["result"] == trials["base"]["result"]
             trials[arm] = rec
         all_runs[name] = trials
-        write(out / "dev.json", all_runs)
+        write(out / ("dev.json" if seed is None else "perturbed.json"), all_runs)
 
 
 def main(root, assets, out, split):
@@ -206,12 +217,17 @@ def main(root, assets, out, split):
     assert sha(teacher) == PROFILE["teacher_sha256"]
     assert sha(model(root)) == read(root / "data/g1_multi_v2/manifest.json")["xml_sha256"]
     actor = torch.jit.load(str(teacher), map_location="cpu").eval()
-    assert split in ("train", "dev")
+    assert split in ("train", "dev", "forecast", "check")
     write(
         out / "source.json",
         dict(split=split, teacher=sha(teacher), xml=sha(model(root)), interface=sha(INTERFACE)),
     )
-    if split == "train":
+    if split == "forecast":
+        training(root, assets, actor, out, it, ("base", "predict"))
+    elif split == "check":
+        development(root, actor, out, it, True)
+        development(root, actor, out, it, True, PROFILE["seed"])
+    elif split == "train":
         training(root, assets, actor, out, it)
     else:
         development(root, actor, out, it)
