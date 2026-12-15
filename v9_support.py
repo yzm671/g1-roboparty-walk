@@ -7,7 +7,8 @@ import mujoco as mj
 from contact_metrics import segments
 from v7_event import actual_spacing, reference_spacing, crossings
 
-ARMS = ("base", "lift", "guide", "both")
+ARMS = ("base", "lift", "guide", "both", "free")
+SWING_SPEED = 0.55
 
 
 def classify(event, speed):
@@ -15,7 +16,7 @@ def classify(event, speed):
     a = event["start"]
     median = np.median(speed[a - 5 : a + 6], axis=0)
     s = int(median.argmax())
-    if median[s] < 0.60 or median[1 - s] > 0.35 or median[s] < 3 * median[1 - s]:
+    if median[s] < 0.60 or median[1 - s] > SWING_SPEED or median[s] < 3 * median[1 - s]:
         return None
     front = 0 if event["x"] > 0 else 1
     return dict(**event, swing=s, front=front, behind=s != front, median_m_s=median.tolist())
@@ -38,7 +39,7 @@ def schedule(data):
         s = task["swing"]
         a = e["start"]
         # Offline feedforward schedule. One contiguous swing around the crossing.
-        intervals = [(int(i), int(j)) for i, j in segments(speed[:, s] > 0.55) if i <= a < j]
+        intervals = [(int(i), int(j)) for i, j in segments(speed[:, s] > SWING_SPEED) if i <= a < j]
         if not intervals:
             continue
         i, j = intervals[0]
@@ -56,7 +57,11 @@ def clip_norm(v, limit):
     return v * min(1.0, limit / max(np.linalg.norm(v), 1.0e-8))
 
 
-def assistance(m, d, feet, ref, t, e, mode, it):
+def can_guide(loads, s):
+    return loads[s] < 20 <= loads[1 - s]
+
+
+def assistance(m, d, feet, ref, t, e, mode, it, loads):
     # At time t use the latest post-physics state. No pose reset, extra ground
     # forces or control frequency changes. The PD actuator limits still apply.
     a, b = e["begin"], e["stop"]
@@ -80,10 +85,10 @@ def assistance(m, d, feet, ref, t, e, mode, it):
     yaw_rate = (axis[0] * rate[1] - axis[1] * rate[0]) / max(1.0e-8, axis[:2] @ axis[:2])
     v[:2] += yaw_rate * np.array([-p[1], p[0]])
     torque = np.zeros(m.nv)
-    if mode in ("guide", "both"):
+    if mode in ("guide", "both") or (mode == "free" and can_guide(loads, s)):
         force = clip_norm(750 * (p - diff)[:2] + 38 * (v - vel)[:2], 85.0)
         torque += j[s, :2].T @ force
-    if mode in ("lift", "both"):
+    if mode in ("lift", "both", "free"):
         ids = np.flatnonzero((m.geom_bodyid == feet[s]) & (m.geom_type == mj.mjtGeom.mjGEOM_SPHERE))
         assert len(ids) == 4
         bottom = d.geom_xpos[ids, 2] - m.geom_size[ids, 0]
@@ -135,4 +140,4 @@ class Assist:
             return
         events = [e for e in self.tasks if e["begin"] <= self.t < e["stop"]]
         if len(events) == 1:
-            self.delta = assistance(m, d, feet, self.ref, self.t, events[0], self.mode, self.it)
+            self.delta = assistance(m, d, feet, self.ref, self.t, events[0], self.mode, self.it, forces)

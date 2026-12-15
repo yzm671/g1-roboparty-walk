@@ -1,10 +1,17 @@
 import unittest
 import numpy as np
-from v9_support import classify, clip_norm, basis, schedule
+from v9_support import classify, clip_norm, basis, schedule, can_guide
 from v9_eval import contact_stats, summarize
 
 
 class SupportTest(unittest.TestCase):
+    def test_load_gating(self):
+        self.assertFalse(can_guide([20, 300], 0))
+        self.assertFalse(can_guide([0, 0], 1))
+        self.assertTrue(can_guide([20, 19], 1))
+        speed = np.tile([0.36, 3.63], (201, 1))
+        self.assertEqual(classify(dict(x=-0.36, start=30), speed)["swing"], 1)
+
     def test_role(self):
         speed = np.tile([0.03, 2.0], (201, 1))
         left_front = dict(x=0.4, start=30)

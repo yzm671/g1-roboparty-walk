@@ -70,6 +70,11 @@ def describe(task, ctrl, tap, first, ended):
     err = xy - ctrl.ref[a : b + 1, :2]
     loaded = force[:, s] >= 20
     support = force[:, 1 - s] >= 20
+    motion = v[p:q]
+    row["during_cm"] = float(0.2 * motion.sum())
+    row["double_slip_cm"] = float(0.2 * motion[loaded & support].sum())
+    row["early_swing_slip_cm"] = float(0.2 * motion[:, s].sum())
+    row["support_slip_cm"] = float(0.2 * motion[:, 1 - s].sum())
     row.update(
         contact=contact,
         swing_ms=len(force) * 2,
@@ -142,8 +147,10 @@ def training(root, assets, actor, out, it):
             key: (x[i * 201 : (i + 1) * 201] if x.ndim and len(x) == 65 * 201 else x)
             for key, x in data.items()
         }
-        r, tasks = schedule(sample)
-        e = next(t for t in tasks if t["k"] == k)
+        _, tasks = schedule(sample)
+        matching = [t for t in tasks if t["k"] == k]
+        assert len(matching) == 1, ("ambiguous reference support", names[i], k)
+        e = matching[0]
         assert e["start"] == a and e["end"] == b
         print("Training event", names[i], a, e["swing"], e["behind"], flush=True)
         for arm in ARMS:
@@ -182,7 +189,7 @@ def development(root, actor, out, it):
         tasks = [e for e in schedule(data)[1] if e["behind"]]
         print("Fixed start", name, len(tasks), flush=True)
         trials = {}
-        for arm in ARMS if tasks else ("base", "both"):
+        for arm in ARMS if tasks else ("base", "both", "free"):
             rec = replay(actor, it, model(root), data, 0, tasks, arm, True)
             if not tasks or arm == "base":
                 assert not rec["changes"] and rec["result"] == frozen["results"][name]
