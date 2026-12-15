@@ -30,7 +30,7 @@ PY
     [[ $uuid == GPU-* && $uuid == "$(cat "$dest/gpu_uuid")" ]]
     free=$(nvidia-smi -i "$uuid" --query-gpu=memory.free --format=csv,noheader,nounits)
     util=$(nvidia-smi -i "$uuid" --query-gpu=utilization.gpu --format=csv,noheader,nounits)
-    if (( free <= 40000 || util != 0 )); then
+    if (( free <= 32000 || util > 20 )); then
         echo "GPU availability changed while waiting for registration. Recheck device availability."
         exit 1
     fi

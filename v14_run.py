@@ -45,13 +45,13 @@ def prepare(root, base, parent, assets, cpu, dest, checkout):
     write(dest / "gpu_commands.json", [command(root, dest, assets, files, "cuda:0", s) for s in GPU])
     pick(dest, v5=True)
     ready = [
-        (-min(x["free"]), x["index"], uid)
+        (max(x["util"]), -min(x["free"]), x["index"], uid)
         for uid, x in read(dest / "samples.json").items()
-        if len(x["free"]) == 5 and min(x["free"]) > 40000 and max(x["util"]) == 0
+        if len(x["free"]) == len(x["util"]) == 5 and min(x["free"]) > 32000 and max(x["util"]) <= 20
     ]
     if not ready:
-        raise SystemExit("No idle GPU above 40000 MiB")
-    _, index, uuid = min(ready)
+        raise SystemExit("No low-load GPU with over 32000 MiB free across all five samples")
+    _, _, index, uuid = min(ready)
     configs = [HERE / n for n in snapshots if n.endswith(".json")]
     configs += [
         dest / "preflight.json",
