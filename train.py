@@ -32,6 +32,7 @@ cli.add_argument("--v6-arm", choices=["A", "B"], help="Resume native V5 weights 
 cli.add_argument("--v6b-arm", choices=["A", "B"], help="Resume A1550 to test the first two loaded intervals")
 cli.add_argument("--physics-slip", action="store_true", help="V7 integral on the A1550 configuration")
 cli.add_argument("--crossing", action="store_true", help="V8 crossover curriculum from A1550")
+cli.add_argument("--v14", action="store_true", help="Frozen repaired bank, A1550 reward and sampler")
 cli.add_argument("--native-probe", action="store_true", help="CPU transition parity check, no PPO")
 cli.add_argument("--review", action="store_true")
 cli.add_argument("--bank", type=Path, help="Independent motion bank with its own manifest")
@@ -220,11 +221,18 @@ if opt.physics_slip or opt.native_probe:
     assert not opt.native_probe or (not opt.physics_slip and opt.device == "cpu")
 native = opt.v6b_arm or opt.v6_arm
 assert not native or opt.v5
+if opt.v14:
+    assert opt.v6b_arm == "A" and not (opt.crossing or opt.physics_slip or opt.native_probe)
+    pin = json.loads(Path(__file__).with_name("v14.json").read_text())
+    assert sha(bank / "manifest.json") == pin["manifest_sha256"]
+    assert manifest["version"] == "v14" and manifest["train_count"] == pin["clips"]
 if opt.v6b_arm:
     assert not opt.contact_replay
     profile = json.loads(Path(__file__).with_name("v6b.json").read_text())
     assert sha(opt.source) == profile["source_sha256"] and sha(opt.teacher) == profile["teacher_sha256"]
-    assert sha(motion_file) == profile["train_sha256"] and opt.seed == profile["seed"]
+    if opt.v14:
+        assert manifest["parent_train_sha256"] == profile["train_sha256"]
+    assert sha(motion_file) == (pin if opt.v14 else profile)["train_sha256"] and opt.seed == profile["seed"]
 assert opt.contact_replay or not opt.v5 or (
     opt.resume_after == (1550 if opt.v6b_arm else 1500 if opt.v6_arm else 1300)
     and opt.slip == "pressure"
