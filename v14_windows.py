@@ -14,6 +14,8 @@ from v4_bank import digest, distinct, read, write
 WINDOWS = [
     ("train_chain_00", "walk2_subject1", 5380),
     ("train_chain_01", "walk4_subject1", 1810),
+    ("train_chain_02", "walk2_subject1", 3734),
+    ("train_chain_03", "walk3_subject2", 6862),
 ]
 
 
@@ -46,12 +48,18 @@ def split(assets):
     return train, protected
 
 
+def disjoint(row, occupied):
+    # Two performers in a training take can contribute distinct actions.
+    # For evaluation takes exclude all simultaneous performers, including warmup.
+    distinct(row, [x for x in occupied if x.get("split") != "train" or x["source"] == row["source"]])
+
+
 def prepare(root, dest, assets):
     train, protected = split(assets)
     occupied = train + protected
     for name, src, start in WINDOWS:
         row = dict(name=name, source=src + ".bvh", start=start)
-        distinct(row, occupied)
+        disjoint(row, occupied)
         check = digest(Path(os.environ["LAFAN_DIR"]) / row["source"])
         assert any(s["source"] == row["source"] and s.get("sha256") == check for s in train)
         occupied.append(row)
