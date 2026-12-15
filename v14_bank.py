@@ -163,6 +163,11 @@ def build(root, dest, assets, mine):
             assert np.max(abs(dz)) < 0.005, (name, np.max(abs(dz)))
             out[:, 2] += dz
             y = convert(out, r.names)
+        dense = Repair(m, y)
+        residual = dense.audit(dense.q, 10)
+        if residual["pairs"]:
+            out = dense.project_arms(dense.q.copy(), 10)
+            y = convert(out, r.names)
         for k in FIXED:
             np.testing.assert_array_equal(y[k], old[k])
         for k in y.keys() - FIXED:
@@ -173,7 +178,7 @@ def build(root, dest, assets, mine):
         np.testing.assert_allclose(check.q[:, :2], q[:, :2], atol=1e-6)
         err = float(np.maximum(check.lo - check.q[:, 7:], check.q[:, 7:] - check.hi).max())
         assert err < 1e-5
-        after = check.audit(check.q)
+        after = check.audit(check.q, 10) if residual["pairs"] else residual
         assert not after["pairs"], (name, after)
         xyz = sole(y)
         z = xyz[..., 2].min((1, 2))
@@ -187,6 +192,7 @@ def build(root, dest, assets, mine):
         score = metrics(path)
         stats = dict(
             prior=before,
+            residual_500hz=residual,
             after=after,
             quality=score,
             before_events=coverage(x),
@@ -270,7 +276,8 @@ def build(root, dest, assets, mine):
             source_frames=sum(c["frames"] for c in collisions),
             source_max_mm=max(p["max_mm"] for c in collisions for p in c["pairs"].values()),
             checked_poses=len(rows) * 201,
-            checked_midpoints=len(rows) * 200,
+            checked_interpolated=len(rows) * 1800,
+            audit_hz=500,
             final_collisions=0,
             manifest_sha256=digest(bank / "manifest.json"),
             train_sha256=manifest["train_sha256"],

@@ -17,14 +17,16 @@ def reflect(q, names):
     return out
 
 
-def samples(q):
-    points = np.empty((2 * len(q) - 1, q.shape[1]))
-    points[::2] = q
-    points[1::2] = (q[:-1] + q[1:]) / 2
+def samples(q, rate=2):
+    points = np.empty((rate * (len(q) - 1) + 1, q.shape[1]))
+    points[::rate] = q
     a = q[:-1, 3:7]
     b = q[1:, 3:7]
-    mid = a + np.where((a * b).sum(1, keepdims=True) < 0, -b, b)
-    points[1::2, 3:7] = mid / np.linalg.norm(mid, axis=1, keepdims=True)
+    b = np.where((a * b).sum(1, keepdims=True) < 0, -b, b)
+    for j in range(1, rate):
+        points[j::rate] = ((rate - j) * q[:-1] + j * q[1:]) / rate
+        mid = (rate - j) * a + j * b
+        points[j::rate, 3:7] = mid / np.linalg.norm(mid, axis=1, keepdims=True)
     return points
 
 
@@ -53,18 +55,18 @@ class Repair(Retarget):
         mj.mj_fwdPosition(self.m, self.d)
         return [c for c in self.d.contact if self.floor not in c.geom]
 
-    def audit(self, q):
+    def audit(self, q, rate=2):
         pairs = {}
         frames = set()
-        for k, row in enumerate(samples(q)):
+        for k, row in enumerate(samples(q, rate)):
             for c in self.contacts(row):
                 frames.add(k)
                 name = "/".join(sorted(self.m.body(i).name for i in self.m.geom_bodyid[c.geom]))
                 v = pairs.setdefault(name, {})
                 v[k] = max(v.get(k, 0.0), -1000 * float(c.dist))
         return dict(
-            frames=sum(k % 2 == 0 for k in frames),
-            midpoints=sum(k % 2 == 1 for k in frames),
+            frames=sum(k % rate == 0 for k in frames),
+            interpolated=sum(k % rate != 0 for k in frames),
             pairs={k: dict(count=len(v), max_mm=max(v.values())) for k, v in pairs.items()},
         )
 
@@ -139,17 +141,20 @@ class Repair(Retarget):
             out[:, self.arms] = q[:, self.arms] + bias * [1, -1]
             out[:, 7:] = np.clip(out[:, 7:], self.lo, self.hi)
         out[:, 22:] = q[:, 22:]
+        return self.project_arms(out, 2), before
+
+    def project_arms(self, out, rate):
         for _ in range(30):
             delta = np.zeros((201, 14))
-            for k, row in enumerate(samples(out)):
+            for k, row in enumerate(samples(out, rate)):
                 for c in sorted(self.contacts(row), key=lambda c: c.dist):
                     assert self.arm_ids(c)
                     g = self.normal(c)[21:]
-                    for i in {k // 2, (k + 1) // 2}:
+                    for i in {k // rate, (k + rate - 1) // rate}:
                         gap = max(0.0, 0.002 - c.dist - g @ delta[i])
                         delta[i] += g * gap / max(g @ g, 1.0e-7)
             if not delta.any():
-                return out, before
+                return out
             out[:, 22:] += gaussian_filter1d(np.clip(delta, -0.12, 0.12), 2.0, axis=0, mode="nearest")
             out[:, 7:] = np.clip(out[:, 7:], self.lo, self.hi)
-        raise ValueError(self.audit(out))
+        raise ValueError(self.audit(out, rate))

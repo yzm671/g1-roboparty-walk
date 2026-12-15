@@ -23,6 +23,9 @@ class Coverage(unittest.TestCase):
         np.testing.assert_array_equal(y[:, 9], q[:, 10])
         np.testing.assert_array_equal(reflect(y, names), q)
         np.testing.assert_array_equal(samples(q)[1, 3:7], [1, 0, 0, 0])
+        dense = samples(q, 10)
+        self.assertEqual(dense.shape, (11, 11))
+        np.testing.assert_array_equal(dense[::5], samples(q))
 
     def test_switch_requires_support(self):
         from v14_bank import transfers
